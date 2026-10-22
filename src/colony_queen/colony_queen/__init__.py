@@ -1,0 +1,1 @@
+"""Colony-OS Queen package."""

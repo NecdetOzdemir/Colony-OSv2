@@ -1,0 +1,35 @@
+<?xml version="1.0" ?>
+<sdf version="1.8">
+  <model name="box_light">
+    <static>true</static>
+    <link name="link">
+      <inertial>
+        <mass>5.0</mass>
+        <inertia>
+          <ixx>0.075</ixx>
+          <iyy>0.075</iyy>
+          <izz>0.075</izz>
+        </inertia>
+      </inertial>
+      <collision name="collision">
+        <geometry>
+          <box>
+            <size>0.3 0.3 0.3</size>
+          </box>
+        </geometry>
+      </collision>
+      <visual name="visual">
+        <geometry>
+          <box>
+            <size>0.3 0.3 0.3</size>
+          </box>
+        </geometry>
+        <material>
+          <ambient>0.1 0.8 0.1 1.0</ambient>
+          <diffuse>0.1 0.8 0.1 1.0</diffuse>
+          <specular>0.2 0.2 0.2 1.0</specular>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>

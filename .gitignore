@@ -1,0 +1,27 @@
+# ROS 2 Build, Install and Log Artifacts
+build/
+install/
+log/
+
+# Python Cache & Bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+
+# IDE & Editor Configurations
+.vscode/
+.idea/
+*.swp
+*~
+
+# Simulation Media & Temporary Agent Vision
+.agent_vision/
+*.mp4
+*.bag
+*.log
+
+# Operating System Files
+.DS_Store
+Thumbs.db
