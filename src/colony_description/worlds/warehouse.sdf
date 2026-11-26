@@ -4,9 +4,15 @@
     <!-- =================================================================== -->
     <!-- PHYSICS & SIMULATION SETTINGS                                       -->
     <!-- =================================================================== -->
-    <physics name="1ms" type="ignored">
-      <max_step_size>0.001</max_step_size>
-      <real_time_factor>3.0</real_time_factor>
+    <physics name="2ms" type="dart">
+      <max_step_size>0.002</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+      <real_time_update_rate>500</real_time_update_rate>
+      <dart>
+        <solver>
+          <solver_type>dantzig</solver_type>
+        </solver>
+      </dart>
     </physics>
 
     <!-- Essential Ignition Fortress System Plugins -->

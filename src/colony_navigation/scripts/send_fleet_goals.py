@@ -3,7 +3,6 @@
 send_fleet_goals.py - Dispatches parallel navigation goals to worker_1, worker_2, and worker_3.
 """
 
-import sys
 import rclpy
 from rclpy.node import Node
 from rclpy.action import ActionClient
@@ -45,7 +44,6 @@ class FleetGoalDispatcher(Node):
             goal_msg = NavigateToPose.Goal()
             goal_msg.pose = PoseStamped()
             goal_msg.pose.header.frame_id = 'map'
-            goal_msg.pose.header.stamp = self.get_clock().now().to_msg()
             goal_msg.pose.pose.position.x = float(target['x'])
             goal_msg.pose.pose.position.y = float(target['y'])
             goal_msg.pose.pose.position.z = 0.0
@@ -98,10 +96,15 @@ class FleetGoalDispatcher(Node):
 def main(args=None):
     rclpy.init(args=args)
     dispatcher = FleetGoalDispatcher()
-    if dispatcher.send_all_goals():
-        rclpy.spin(dispatcher)
-    else:
-        rclpy.shutdown()
+    try:
+        if dispatcher.send_all_goals():
+            rclpy.spin(dispatcher)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        dispatcher.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

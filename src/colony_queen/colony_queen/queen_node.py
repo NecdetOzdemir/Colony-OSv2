@@ -1,8 +1,8 @@
 """
-queen_node.py - Centralized Colony-OS Queen Node managing task allocation, coalition dispatch, and box cleanup.
+queen_node.py - Centralized Colony-OS Queen Node managing task allocation, coalition dispatch, and smooth transport.
 """
 
-import sys
+from typing import Dict, Tuple
 import rclpy
 from rclpy.node import Node
 from rclpy.executors import ExternalShutdownException
@@ -10,9 +10,11 @@ from ros_gz_interfaces.srv import DeleteEntity, SetEntityPose
 from ros_gz_interfaces.msg import Entity
 from geometry_msgs.msg import Pose as GeometryPose
 from std_msgs.msg import String as StringMsg
+from tf2_msgs.msg import TFMessage
 from visualization_msgs.msg import Marker, MarkerArray
-from colony_interfaces.msg import BoxDiscovery, WorkerStatus, TaskAssignment
+from colony_interfaces.msg import BoxDiscovery, WorkerStatus, TaskAssignment, BidRequest, BidResponse
 from colony_config import config as c
+from colony_queen.box_transport import SmoothBoxCarrier
 from colony_queen.coalition_manager import CoalitionManager
 
 
@@ -23,88 +25,111 @@ class QueenNode(Node):
         super().__init__('queen_node')
 
         self.declare_parameter('algorithm_mode', c.AlgorithmMode.FCFS)
-        self.algorithm_mode = self.get_parameter('algorithm_mode').get_parameter_value().string_value
+        self.algorithm_mode = self.get_parameter('algorithm_mode').get_parameter_value().string_value.upper()
 
-        self.coalition_manager = CoalitionManager()
+        self.coalition_manager = CoalitionManager(algorithm_mode=self.algorithm_mode)
+        self.box_carrier = SmoothBoxCarrier()
+        self._live_worker_poses: Dict[str, Tuple[float, float]] = {}
 
-        # 1. Subscriber to box discoveries from workers
         self.box_sub = self.create_subscription(
             BoxDiscovery,
             c.TOPIC_BOX_DISCOVERED,
             self._box_discovered_callback,
-            20
+            20,
         )
-
-        # 2. Subscriber to worker status updates (2 Hz)
         self.status_sub = self.create_subscription(
             WorkerStatus,
             c.TOPIC_WORKER_STATUS,
             self._worker_status_callback,
-            20
+            20,
+        )
+        self.pose_info_sub = self.create_subscription(
+            TFMessage,
+            '/world/warehouse/pose/info',
+            self._pose_info_callback,
+            10,
         )
 
-        # 3. Publisher for task assignments to workers
         self.task_pub = self.create_publisher(
             TaskAssignment,
             c.TOPIC_TASK_ASSIGNMENT,
-            10
+            10,
+        )
+        self.bid_req_pub = self.create_publisher(
+            BidRequest,
+            c.TOPIC_BID_REQUEST,
+            10,
+        )
+        self.bid_res_sub = self.create_subscription(
+            BidResponse,
+            c.TOPIC_BID_RESPONSE,
+            self._bid_response_callback,
+            20,
         )
 
-        # 4. Service client for deleting completed boxes from Gazebo
         self.delete_client = self.create_client(
             DeleteEntity,
-            '/world/warehouse/remove'
+            c.SERVICE_DELETE_ENTITY,
         )
-
-        # 5. Service client for setting entity pose (virtual attachment / cooperative transport)
         self.set_pose_client = self.create_client(
             SetEntityPose,
-            '/world/warehouse/set_pose'
+            '/world/warehouse/set_pose',
         )
 
-        # 6. Centralized publisher for RViz 3D box markers
         self.marker_pub = self.create_publisher(
             MarkerArray,
             '/discovered_boxes_markers',
-            10
+            10,
         )
-
-        # 7. Global broadcast publisher when a box is completed & removed
         self.box_completed_pub = self.create_publisher(
             StringMsg,
             '/box_completed',
-            10
+            10,
         )
 
         self._pose_futures = {}
         self._delete_futures = {}
+        self._transport_tick = 0
 
-        # High-frequency supervision & cooperative transport loop (5 Hz)
+        # 5 Hz coordination supervision (auction expiry, milestone check)
         self.supervision_timer = self.create_timer(0.2, self._supervision_loop)
+        # 20 Hz smooth virtual grasp & carry loop
+        self.transport_timer = self.create_timer(0.05, self._transport_loop)
 
         self.get_logger().info(
             f'Queen Node active! Mode: {self.algorithm_mode}, Target Boxes: {c.TOTAL_BOX_COUNT}'
         )
 
+    def _pose_info_callback(self, msg: TFMessage):
+        for t in msg.transforms:
+            name = t.child_frame_id.strip('/')
+            if name in c.WORKER_IDS:
+                self._live_worker_poses[name] = (
+                    float(t.transform.translation.x),
+                    float(t.transform.translation.y),
+                )
+
     def _box_discovered_callback(self, msg: BoxDiscovery):
         t_now = self.get_clock().now().nanoseconds / 1e9
         self.get_logger().info(
-            f'👑 [Queen] Discovery received: {msg.box_id} (Type {msg.box_type}) by {msg.discovered_by} at ({msg.x:.2f}, {msg.y:.2f})'
+            f'[Queen] Discovery received: {msg.box_id} (Type {msg.box_type}) '
+            f'by {msg.discovered_by} at ({msg.x:.2f}, {msg.y:.2f})'
         )
 
-        # 1. Publish 3D box marker to RViz from Queen
+        spec = c.BOX_SPECS.get(msg.box_type, c.BOX_SPECS[1])
+        self.box_carrier.init_box(msg.box_id, msg.x, msg.y, float(spec['size']), t_now)
         self._publish_box_marker(msg.box_id, msg.box_type, msg.x, msg.y)
 
-        task = self.coalition_manager.on_box_discovered(
+        event = self.coalition_manager.on_box_discovered(
             box_id=msg.box_id,
             box_type=msg.box_type,
             x=msg.x,
             y=msg.y,
             discovered_by=msg.discovered_by,
-            timestamp=t_now
+            timestamp=t_now,
         )
-        if task:
-            self._publish_task_assignment(task)
+        if event:
+            self._dispatch_events([event])
 
     def _worker_status_callback(self, msg: WorkerStatus):
         t_now = self.get_clock().now().nanoseconds / 1e9
@@ -113,13 +138,66 @@ class QueenNode(Node):
             state=msg.state,
             current_x=msg.current_x,
             current_y=msg.current_y,
-            timestamp=t_now
+            timestamp=t_now,
         )
+        self._dispatch_events(events)
+
+    def _bid_response_callback(self, msg: BidResponse):
+        t_now = self.get_clock().now().nanoseconds / 1e9
+        self.get_logger().info(
+            f'[Queen Auction] Bid received for {msg.task_id}: '
+            f'{msg.worker_id} -> cost_distance={msg.cost_distance:.2f}m'
+        )
+        events = self.coalition_manager.on_bid_received(
+            task_id=msg.task_id,
+            worker_id=msg.worker_id,
+            cost_distance=msg.cost_distance,
+            timestamp=t_now,
+        )
+        self._dispatch_events(events)
+
+    def _dispatch_events(self, events):
         for ev in events:
-            if ev['action'] == 'ASSIGN_TASK':
+            action = ev.get('action')
+            if action == 'ASSIGN_TASK':
+                if 'auction_summary' in ev:
+                    self._log_auction_result(ev['auction_summary'])
                 self._publish_task_assignment(ev)
-            elif ev['action'] == 'COMPLETE_TASK':
+            elif action == 'COMPLETE_TASK':
                 self._handle_task_completion(ev)
+            elif action == 'BID_REQUEST':
+                self._publish_bid_request(ev)
+            elif action == 'AUCTION_FAILED':
+                self._log_auction_result(ev['auction_summary'])
+
+    def _publish_bid_request(self, bid_dict: dict):
+        msg = BidRequest()
+        msg.task_id = bid_dict['task_id']
+        msg.box_id = bid_dict['box_id']
+        msg.target_x = float(bid_dict['target_x'])
+        msg.target_y = float(bid_dict['target_y'])
+
+        self.get_logger().info(
+            f'[Queen Auction] Opening {msg.task_id} for {msg.box_id} '
+            f'(Type {bid_dict["box_type"]}, finder={bid_dict["finder_id"]}) '
+            f'-> Eligible: {bid_dict["eligible_workers"]} at ({msg.target_x:.2f}, {msg.target_y:.2f})'
+        )
+        self.bid_req_pub.publish(msg)
+
+    def _log_auction_result(self, summary: dict):
+        bids_str = ', '.join(f'{w}:{cost:.2f}m' for w, cost in summary['bids'].items()) or 'none'
+        if summary.get('winners'):
+            self.get_logger().info(
+                f'[Queen Auction] Closed {summary["task_id"]} for {summary["box_id"]} '
+                f'({summary["reason"]}, {summary["decision_time_ms"]:.1f}ms) | '
+                f'Bids: [{bids_str}] -> Winners: {summary["winners"]}'
+            )
+        else:
+            self.get_logger().warn(
+                f'[Queen Auction] {summary["task_id"]} for {summary["box_id"]} closed '
+                f'with insufficient bids ({len(summary["bids"])}/{summary["needed_helpers"]}, '
+                f'Bids: [{bids_str}]). Re-queuing in priority_queue.'
+            )
 
     def _publish_task_assignment(self, task_dict: dict):
         msg = TaskAssignment()
@@ -132,22 +210,20 @@ class QueenNode(Node):
         msg.target_y_list = [float(pt[1]) for pt in task_dict['targets']]
 
         self.get_logger().info(
-            f'📣 [Queen] Dispatching {msg.phase} for {msg.box_id} -> Workers: {msg.assigned_workers}'
+            f'[Queen] Dispatching {msg.phase} for {msg.box_id} -> Workers: {msg.assigned_workers}'
         )
         self.task_pub.publish(msg)
 
     def _handle_task_completion(self, comp_dict: dict):
         box_id = comp_dict['box_id']
         self.get_logger().info(
-            f'🎉 [Queen] Task {comp_dict["task_id"]} COMPLETED! Box: {box_id}. Deleting from Gazebo and RViz...'
+            f'[Queen] Task {comp_dict["task_id"]} COMPLETED! Box: {box_id}. Deleting from Gazebo and RViz...'
         )
-        # 1. Delete entity from Gazebo
+        self.box_carrier.remove_box(box_id)
+        self._pose_futures.pop(box_id, None)
         self._request_delete_entity(box_id)
-
-        # 2. Immediately remove 3D marker and label from RViz
         self._delete_box_marker(box_id)
 
-        # 3. Broadcast completion to all workers so they clear it from memory
         comp_msg = StringMsg()
         comp_msg.data = box_id
         self.box_completed_pub.publish(comp_msg)
@@ -165,7 +241,6 @@ class QueenNode(Node):
         }
         r, g, b = colors.get(box_type, (0.0, 1.0, 0.0))
 
-        # 3D Cube Marker
         cube = Marker()
         cube.header.frame_id = 'map'
         cube.header.stamp = now
@@ -185,7 +260,6 @@ class QueenNode(Node):
         cube.color.a = 0.85
         marker_array.markers.append(cube)
 
-        # Text Label Marker
         text = Marker()
         text.header.frame_id = 'map'
         text.header.stamp = now
@@ -195,13 +269,13 @@ class QueenNode(Node):
         text.action = Marker.ADD
         text.pose.position.x = float(x)
         text.pose.position.y = float(y)
-        text.pose.position.z = float(box_z + size/2.0 + 0.35)
+        text.pose.position.z = float(box_z + size / 2.0 + 0.35)
         text.scale.z = 0.28
         text.color.r = 1.0
         text.color.g = 1.0
         text.color.b = 1.0
         text.color.a = 1.0
-        text.text = f'📦 {box_id} ({spec["mass"]:.0f}kg)'
+        text.text = f'{box_id} ({spec["mass"]:.0f}kg)'
         marker_array.markers.append(text)
 
         self.marker_pub.publish(marker_array)
@@ -231,18 +305,16 @@ class QueenNode(Node):
     def _request_set_entity_pose(self, entity_name: str, x: float, y: float, z: float = 0.35):
         """Asynchronously update entity pose in Gazebo (virtual grasping & transport)."""
         if not self.set_pose_client.service_is_ready():
-            if not self.set_pose_client.wait_for_service(timeout_sec=0.02):
-                self.get_logger().warn(
-                    f'SetEntityPose service not ready for {entity_name}',
-                    throttle_duration_sec=3.0
-                )
-                return
+            self.get_logger().warn(
+                f'SetEntityPose service not ready for {entity_name}',
+                throttle_duration_sec=3.0,
+            )
+            return
 
         t_now = self.get_clock().now().nanoseconds / 1e9
         if entity_name in self._pose_futures:
             fut, call_time = self._pose_futures[entity_name]
-            # Non-blocking timeout: allow 0.25s for service to reply; if expired, send new pose
-            if not fut.done() and (t_now - call_time) < 0.25:
+            if not fut.done() and (t_now - call_time) < 0.08:
                 return
 
         req = SetEntityPose.Request()
@@ -258,7 +330,6 @@ class QueenNode(Node):
         try:
             future = self.set_pose_client.call_async(req)
             self._pose_futures[entity_name] = (future, t_now)
-            # Update local tracked pose for box-aware delivery verification
             self.coalition_manager.update_box_pose(entity_name, float(x), float(y))
         except Exception as e:
             self.get_logger().debug(f'SetEntityPose async call error: {e}')
@@ -286,59 +357,67 @@ class QueenNode(Node):
             )
         except Exception as e:
             self.get_logger().warn(f'DeleteEntity call exception for {entity_name}: {e}')
-        except Exception as e:
-            self.get_logger().warn(f'DeleteEntity call exception for {entity_name}: {e}')
 
     def _delete_response_callback(self, name: str, future):
         try:
             res = future.result()
             if res.success:
-                self.get_logger().info(f'✅ [Queen] Box {name} successfully removed from Gazebo.')
+                self.get_logger().info(f'[Queen] Box {name} successfully removed from Gazebo.')
             else:
-                self.get_logger().warn(f'⚠️ [Queen] Failed to remove box {name} from Gazebo.')
+                self.get_logger().warn(f'[Queen] Failed to remove box {name} from Gazebo.')
         except Exception as e:
             self.get_logger().error(f'Exception deleting entity {name}: {e}')
 
+    def _transport_loop(self):
+        """Run at 20 Hz to move carried boxes smoothly without shelf clipping or teleport jitter."""
+        t_now = self.get_clock().now().nanoseconds / 1e9
+        self._transport_tick += 1
+        publish_marker = (self._transport_tick % 4) == 0
+
+        for coalition in list(self.coalition_manager.active_coalitions.values()):
+            if coalition.get('phase') != c.TaskPhase.DELIVER:
+                continue
+
+            box_id = coalition['box_id']
+            box_type = coalition['box_type']
+            assigned = coalition['assigned_workers']
+
+            poses = [
+                self._live_worker_poses.get(w) or self.coalition_manager.worker_poses.get(w)
+                for w in assigned
+            ]
+            poses = [p for p in poses if p is not None]
+            if not poses:
+                continue
+
+            center_x = sum(p[0] for p in poses) / len(poses)
+            center_y = sum(p[1] for p in poses) / len(poses)
+
+            spec = c.BOX_SPECS.get(box_type, c.BOX_SPECS[1])
+            box_size = float(spec['size'])
+            nx, ny, nz = self.box_carrier.step(box_id, center_x, center_y, box_size, t_now)
+
+            self.coalition_manager.update_box_pose(box_id, nx, ny)
+            self._request_set_entity_pose(box_id, nx, ny, z=nz)
+
+            if publish_marker:
+                self._publish_box_marker(box_id, box_type, nx, ny, z=nz)
+                self.get_logger().info(
+                    f'[Supervision] Transporting {box_id} with {assigned} to ({nx:.2f}, {ny:.2f}, z={nz:.2f})',
+                    throttle_duration_sec=2.0,
+                )
+
     def _supervision_loop(self):
-        # 1. Cooperative Virtual Grasp & Transport:
-        # If coalition is in DELIVER phase, lock box to the geometric center of assigned robots!
-        for task_id, coalition in list(self.coalition_manager.active_coalitions.items()):
-            if coalition.get('phase') == c.TaskPhase.DELIVER:
-                box_id = coalition['box_id']
-                box_type = coalition['box_type']
-                assigned = coalition['assigned_workers']
+        """Run at 5 Hz for auction timeouts/retries and completion milestone reporting."""
+        t_now = self.get_clock().now().nanoseconds / 1e9
+        auction_events = self.coalition_manager.check_auctions(t_now)
+        if auction_events:
+            self._dispatch_events(auction_events)
 
-                poses = [
-                    self.coalition_manager.worker_poses[w]
-                    for w in assigned
-                    if w in self.coalition_manager.worker_poses
-                ]
-                if poses:
-                    center_x = sum(p[0] for p in poses) / len(poses)
-                    center_y = sum(p[1] for p in poses) / len(poses)
-
-                    # Update tracked coordinates directly in manager
-                    self.coalition_manager.update_box_pose(box_id, float(center_x), float(center_y))
-
-                    # Lift box strictly above Burger LiDAR ray plane (z=0.172m)
-                    # Ensuring box bottom is at z=0.28m (+11cm clear safety margin)
-                    spec = c.BOX_SPECS.get(box_type, c.BOX_SPECS[1])
-                    box_size = float(spec['size'])
-                    lift_z = 0.28 + (box_size / 2.0)
-
-                    self.get_logger().info(
-                        f'📦 [Supervision] Transporting {box_id} with {assigned} to ({center_x:.2f}, {center_y:.2f})',
-                        throttle_duration_sec=2.0
-                    )
-
-                    self._request_set_entity_pose(box_id, center_x, center_y, z=lift_z)
-                    self._publish_box_marker(box_id, box_type, center_x, center_y, z=lift_z)
-
-        # 2. Check milestone completion
         completed = len(self.coalition_manager.completed_tasks)
         if completed >= c.TOTAL_BOX_COUNT and not hasattr(self, '_all_logged'):
             self._all_logged = True
-            self.get_logger().info(f'🏆 [Queen] ALL {c.TOTAL_BOX_COUNT} BOXES SUCCESSFULLY COLLECTED & DELIVERED!')
+            self.get_logger().info(f'[Queen] ALL {c.TOTAL_BOX_COUNT} BOXES SUCCESSFULLY COLLECTED & DELIVERED!')
 
 
 def main(args=None):
@@ -351,7 +430,7 @@ def main(args=None):
     finally:
         try:
             node.destroy_node()
-        except Exception:
+        except BaseException:
             pass
         if rclpy.ok():
             rclpy.shutdown()

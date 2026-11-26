@@ -35,7 +35,7 @@ def generate_launch_description():
         name='map_server',
         output='screen',
         parameters=[{
-            'use_sim_time': True,
+            'use_sim_time': use_sim_time,
             'yaml_filename': map_yaml_file,
         }],
     )
@@ -46,8 +46,8 @@ def generate_launch_description():
         name='lifecycle_manager_map',
         output='screen',
         parameters=[{
-            'use_sim_time': True,
-            'autostart': True,
+            'use_sim_time': use_sim_time,
+            'autostart': autostart,
             'bond_timeout': 4.0,
             'node_names': ['map_server'],
         }],
@@ -63,7 +63,9 @@ def generate_launch_description():
     )
 
     # 3. Direct, robust namespaced Nav2 instances for worker_1, worker_2, worker_3
-    # Server nodes start at (idx * 6.0)s, lifecycle_manager at (idx * 6.0 + 3.0)s
+    # Launch all server groups first (0.0s, 1.5s, 3.0s), then start lifecycle
+    # managers after a settle window (5.0s, 6.5s, 8.0s) so service calls never
+    # collide with sibling Nav2 node spawn / FastDDS discovery bursts.
     worker_ids = ['worker_1', 'worker_2', 'worker_3']
     all_nav_actions = []
 
@@ -75,7 +77,8 @@ def generate_launch_description():
 
     for idx, w in enumerate(worker_ids):
         params_file = os.path.join(colony_nav_share, 'config', f'nav2_params_{w}.yaml')
-        start_time = float(idx * 2.0)
+        server_start_time = float(idx * 1.5)
+        lifecycle_start_time = 5.0 + float(idx * 1.5)
 
         param_substitutions = {
             'use_sim_time': use_sim_time,
@@ -199,8 +202,8 @@ def generate_launch_description():
             ],
         )
 
-        all_nav_actions.append(TimerAction(period=start_time, actions=server_nodes))
-        all_nav_actions.append(TimerAction(period=start_time + 2.0, actions=[lifecycle_node]))
+        all_nav_actions.append(TimerAction(period=server_start_time, actions=server_nodes))
+        all_nav_actions.append(TimerAction(period=lifecycle_start_time, actions=[lifecycle_node]))
 
     return LaunchDescription([
         set_fastdds,

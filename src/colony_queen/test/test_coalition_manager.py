@@ -2,9 +2,7 @@
 test_coalition_manager.py - Comprehensive unit tests for Colony-OS Queen CoalitionManager and FCFS.
 """
 
-import pytest
 from colony_config import config as c
-from colony_queen.fcfs_allocator import FCFSAllocator
 from colony_queen.coalition_manager import CoalitionManager
 
 
@@ -218,3 +216,29 @@ def test_two_robot_box_requires_both_robots_at_target():
     assert len(events) == 0
     assert task_id in cm.active_coalitions
 
+
+def test_three_robot_gather_allows_nav2_goal_tolerance_span():
+    """3-robot GATHER span (nominal 1.35m + Nav2 xy_goal_tolerance) must transition to DELIVER."""
+    cm = CoalitionManager()
+    for w, x in (('worker_1', 3.5), ('worker_2', 4.0), ('worker_3', 1.0)):
+        cm.on_worker_status_update(w, c.WorkerState.EXPLORING, x, -4.14, 1.0)
+    task = cm.on_box_discovered('box_heavy_1', 3, 2.0, -4.14, 'worker_3', 10.0)
+    assert task is not None
+    # Simulate all 3 workers arriving within Nav2 +/-0.12m of (-0.45, +0.45, +0.90) -> 1.55m outer span
+    targets = dict(zip(task['assigned_workers'], task['targets']))
+    xs_by_order = sorted(targets.items(), key=lambda kv: kv[1][0])
+    west_w, (wx, wy) = xs_by_order[0]
+    mid_w, (mx, my) = xs_by_order[1]
+    east_w, (ex, ey) = xs_by_order[2]
+    cm.on_worker_status_update(west_w, c.WorkerState.IDLE, wx - 0.10, wy, 26.0)
+    cm.on_worker_status_update(mid_w, c.WorkerState.IDLE, mx, my, 26.0)
+    events = cm.on_worker_status_update(east_w, c.WorkerState.IDLE, ex + 0.10, ey, 26.0)
+    assert len(events) == 1
+    assert events[0]['phase'] == c.TaskPhase.DELIVER
+    # Frontmost (westernmost) robot must unanimously be Leader (index 0)
+    assert events[0]['assigned_workers'][0] == west_w
+    assert events[0]['assigned_workers'][1] == mid_w
+    assert events[0]['assigned_workers'][2] == east_w
+    # Approaching from South (Y=-4.14), Leader takes north slot (+0.45) to avoid crossover
+    assert events[0]['targets'][0][1] > 0.0
+    assert events[0]['targets'][1][1] < 0.0

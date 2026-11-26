@@ -4,6 +4,7 @@ Provides customized SDF 1.8 models for Gazebo Fortress (diff-drive, gpu_lidar,
 odometry, joint_states) and matching URDF models for robot_state_publisher.
 """
 
+
 def get_burger_sdf(worker_id: str) -> str:
     """Generate self-contained Gazebo Fortress SDF model string with worker namespacing."""
     return f"""<?xml version="1.0" ?>
@@ -23,9 +24,9 @@ def get_burger_sdf(worker_id: str) -> str:
         <pose>-0.032 0 0.070 0 0 0</pose>
         <mass>1.0</mass>
         <inertia>
-          <ixx>0.001</ixx>
-          <iyy>0.001</iyy>
-          <izz>0.001</izz>
+          <ixx>0.002833</ixx>
+          <iyy>0.002833</iyy>
+          <izz>0.003267</izz>
         </inertia>
       </inertial>
       <collision name="base_collision">
@@ -78,8 +79,18 @@ def get_burger_sdf(worker_id: str) -> str:
             <ode>
               <mu>1.0</mu>
               <mu2>1.0</mu2>
+              <slip1>0.0</slip1>
+              <slip2>0.0</slip2>
             </ode>
           </friction>
+          <contact>
+            <ode>
+              <kp>1000000.0</kp>
+              <kd>100.0</kd>
+              <min_depth>0.001</min_depth>
+              <max_vel>0.01</max_vel>
+            </ode>
+          </contact>
         </surface>
       </collision>
       <visual name="wheel_left_visual">
@@ -105,6 +116,10 @@ def get_burger_sdf(worker_id: str) -> str:
           <lower>-1e16</lower>
           <upper>1e16</upper>
         </limit>
+        <dynamics>
+          <damping>0.001</damping>
+          <friction>0.0</friction>
+        </dynamics>
       </axis>
     </joint>
 
@@ -131,8 +146,18 @@ def get_burger_sdf(worker_id: str) -> str:
             <ode>
               <mu>1.0</mu>
               <mu2>1.0</mu2>
+              <slip1>0.0</slip1>
+              <slip2>0.0</slip2>
             </ode>
           </friction>
+          <contact>
+            <ode>
+              <kp>1000000.0</kp>
+              <kd>100.0</kd>
+              <min_depth>0.001</min_depth>
+              <max_vel>0.01</max_vel>
+            </ode>
+          </contact>
         </surface>
       </collision>
       <visual name="wheel_right_visual">
@@ -158,6 +183,10 @@ def get_burger_sdf(worker_id: str) -> str:
           <lower>-1e16</lower>
           <upper>1e16</upper>
         </limit>
+        <dynamics>
+          <damping>0.001</damping>
+          <friction>0.0</friction>
+        </dynamics>
       </axis>
     </joint>
 
@@ -185,6 +214,14 @@ def get_burger_sdf(worker_id: str) -> str:
               <mu2>0.0</mu2>
             </ode>
           </friction>
+          <contact>
+            <ode>
+              <kp>1000000.0</kp>
+              <kd>100.0</kd>
+              <min_depth>0.001</min_depth>
+              <max_vel>0.01</max_vel>
+            </ode>
+          </contact>
         </surface>
       </collision>
       <visual name="caster_visual">
@@ -277,8 +314,8 @@ def get_burger_sdf(worker_id: str) -> str:
       <min_linear_acceleration>-1.0</min_linear_acceleration>
       <max_angular_acceleration>2.0</max_angular_acceleration>
       <min_angular_acceleration>-2.0</min_angular_acceleration>
-      <max_linear_velocity>0.22</max_linear_velocity>
-      <min_linear_velocity>-0.22</min_linear_velocity>
+      <max_linear_velocity>0.30</max_linear_velocity>
+      <min_linear_velocity>-0.30</min_linear_velocity>
       <max_angular_velocity>2.0</max_angular_velocity>
       <min_angular_velocity>-2.0</min_angular_velocity>
       <topic>/{worker_id}/cmd_vel</topic>
@@ -349,7 +386,7 @@ def get_burger_urdf(worker_id: str) -> str:
   <joint name="wheel_left_joint" type="continuous">
     <parent link="{worker_id}/base_link"/>
     <child link="{worker_id}/wheel_left_link"/>
-    <origin xyz="0 0.080 0.033" rpy="0 0 0"/>
+    <origin xyz="0 0.080 0.023" rpy="0 0 0"/>
     <axis xyz="0 1 0"/>
   </joint>
 
@@ -368,7 +405,7 @@ def get_burger_urdf(worker_id: str) -> str:
   <joint name="wheel_right_joint" type="continuous">
     <parent link="{worker_id}/base_link"/>
     <child link="{worker_id}/wheel_right_link"/>
-    <origin xyz="0 -0.080 0.033" rpy="0 0 0"/>
+    <origin xyz="0 -0.080 0.023" rpy="0 0 0"/>
     <axis xyz="0 1 0"/>
   </joint>
 
@@ -377,7 +414,7 @@ def get_burger_urdf(worker_id: str) -> str:
   <joint name="caster_back_joint" type="fixed">
     <parent link="{worker_id}/base_link"/>
     <child link="{worker_id}/caster_back_link"/>
-    <origin xyz="-0.081 0 0.005" rpy="0 0 0"/>
+    <origin xyz="-0.081 0 -0.005" rpy="0 0 0"/>
   </joint>
 
   <link name="{worker_id}/base_scan">
@@ -395,7 +432,7 @@ def get_burger_urdf(worker_id: str) -> str:
   <joint name="base_scan_joint" type="fixed">
     <parent link="{worker_id}/base_link"/>
     <child link="{worker_id}/base_scan"/>
-    <origin xyz="-0.032 0 0.172" rpy="0 0 0"/>
+    <origin xyz="-0.032 0 0.162" rpy="0 0 0"/>
   </joint>
 
   <!-- Gazebo Fortress sensor frame link -->

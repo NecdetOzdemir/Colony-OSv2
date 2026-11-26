@@ -1,39 +1,117 @@
 #!/bin/bash
 set -e
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OUTPUT_DIR="${OUTPUT_DIR:-$SCRIPT_DIR/.agent_vision/verification}"
+SNAPSHOT_DIR="$OUTPUT_DIR/snapshots"
+VIDEO_PATH="$OUTPUT_DIR/colony_verified_final.mp4"
+SIM_LOG="$OUTPUT_DIR/colony_simulation.log"
+
+DURATION="${DURATION:-120}"
+INTERVAL="${INTERVAL:-4.0}"
+FPS="${FPS:-10}"
+HEADLESS="${HEADLESS:-false}"
+MODE="${MODE:-FCFS}"
+SEED="${SEED:-1}"
+
+CLEANUP_PATTERN="ign gazebo|ros_gz_bridge|parameter_bridge|box_spawner|spawn_robots|robot_state_publisher|queen_node|worker_node|rviz2|nav2_|lifecycle_manager|tf_relay|screen_recorder.py"
+UID_NUM="$(id -u)"
+SIM_PID=""
+CLEANED_UP=0
+
+find_target_pids() {
+    local ancestors=" $$ "
+    local cur=$$
+    while [ "$cur" -gt 1 ]; do
+        local ppid
+        ppid="$(ps -o ppid= -p "$cur" 2>/dev/null | tr -d ' ')" || break
+        [ -n "$ppid" ] || break
+        ancestors="${ancestors}${ppid} "
+        cur="$ppid"
+    done
+    local pid
+    for pid in $(pgrep -u "$UID_NUM" -f "$CLEANUP_PATTERN" 2>/dev/null || true); do
+        case "$ancestors" in
+            *" $pid "*) continue ;;
+        esac
+        echo "$pid"
+    done
+}
+
+cleanup_processes() {
+    local pids
+    pids="$(find_target_pids)"
+    if [ -n "$pids" ]; then
+        kill -TERM $pids 2>/dev/null || true
+        for _ in 1 2 3 4 5; do
+            pids="$(find_target_pids)"
+            [ -n "$pids" ] || break
+            sleep 0.5
+        done
+        if [ -n "$pids" ]; then
+            kill -KILL $pids 2>/dev/null || true
+        fi
+    fi
+    find /dev/shm -maxdepth 1 -type f -user "$UID_NUM" \( -name 'fastrtps*' -o -name 'sem.fastrtps*' \) -delete 2>/dev/null || true
+}
+
+cleanup() {
+    if [ "$CLEANED_UP" -eq 1 ]; then
+        return
+    fi
+    CLEANED_UP=1
+    echo "🛑 Stopping simulation..."
+    if [ -n "$SIM_PID" ]; then
+        kill -INT -- -"$SIM_PID" 2>/dev/null || kill -INT "$SIM_PID" 2>/dev/null || true
+        sleep 3
+        kill -TERM -- -"$SIM_PID" 2>/dev/null || kill -TERM "$SIM_PID" 2>/dev/null || true
+        sleep 2
+        kill -KILL -- -"$SIM_PID" 2>/dev/null || kill -KILL "$SIM_PID" 2>/dev/null || true
+    fi
+    cleanup_processes
+}
+trap cleanup EXIT INT TERM
+
 echo "🧹 Pre-flight cleanup..."
-pkill -9 -f "system.launch.py|navigation.launch.py|workers.launch.py|queen_node|worker_node|rviz2|ign|gz|screen_recorder.py" 2>/dev/null || true
-rm -f /dev/shm/fastrtps* /dev/shm/sem.fastrtps* 2>/dev/null || true
-rm -rf /tmp/colony_verification_frames
-mkdir -p /tmp/colony_verification_frames
-mkdir -p /home/necdet/.gemini/antigravity-ide/brain/3c32d06f-e6bf-4303-9a67-872a31c8dc6b/verification_snapshots
+cleanup_processes
+rm -rf "$SNAPSHOT_DIR"
+mkdir -p "$SNAPSHOT_DIR"
 
-echo "🚀 Launching Colony-OS full simulation..."
+if [ ! -f /opt/ros/humble/setup.bash ]; then
+    echo "❌ Error: /opt/ros/humble/setup.bash not found." >&2
+    exit 1
+fi
+if [ ! -f "$SCRIPT_DIR/install/setup.bash" ]; then
+    echo "❌ Error: $SCRIPT_DIR/install/setup.bash not found. Run 'colcon build --symlink-install' first." >&2
+    exit 1
+fi
+
+echo "🚀 Launching Colony-OS full simulation (headless=$HEADLESS, mode=$MODE, seed=$SEED)..."
 source /opt/ros/humble/setup.bash
-source /home/necdet/Colony-OSv2/install/setup.bash
+source "$SCRIPT_DIR/install/setup.bash"
 
-export DISPLAY=:1
-export __NV_PRIME_RENDER_OFFLOAD=1
-export __GLX_VENDOR_LIBRARY_NAME=nvidia
-export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json
+export DISPLAY="${DISPLAY:-:1}"
 export QT_QPA_PLATFORM=xcb
-ros2 launch colony_bringup system.launch.py > /tmp/colony_simulation.log 2>&1 &
+if [ -f /usr/share/vulkan/icd.d/nvidia_icd.json ]; then
+    export __NV_PRIME_RENDER_OFFLOAD=1
+    export __GLX_VENDOR_LIBRARY_NAME=nvidia
+    export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json
+fi
+
+setsid ros2 launch colony_bringup system.launch.py \
+    headless:="$HEADLESS" \
+    use_rviz:=true \
+    algorithm_mode:="$MODE" \
+    random_seed:="$SEED" > "$SIM_LOG" 2>&1 &
 SIM_PID=$!
-echo "📡 Simulation PID: $SIM_PID (logging to /tmp/colony_simulation.log)"
+echo "📡 Simulation PID: $SIM_PID (logging to $SIM_LOG)"
 
-echo "🎥 Launching screen recorder (120s)..."
-python3 /home/necdet/Colony-OSv2/.agents/skills/visual-verification-loop/scripts/screen_recorder.py \
-  --duration 120 \
-  --interval 4.0 \
-  --output-dir /tmp/colony_verification_frames \
-  --video-path /home/necdet/.gemini/antigravity-ide/brain/3c32d06f-e6bf-4303-9a67-872a31c8dc6b/colony_verified_final.mp4
+echo "🎥 Launching screen recorder (${DURATION}s)..."
+python3 "$SCRIPT_DIR/.agents/skills/visual-verification-loop/scripts/screen_recorder.py" \
+    --duration "$DURATION" \
+    --interval "$INTERVAL" \
+    --fps "$FPS" \
+    --output-dir "$SNAPSHOT_DIR" \
+    --video-path "$VIDEO_PATH"
 
-echo "📦 Copying verification snapshots to artifact directory..."
-cp /tmp/colony_verification_frames/*.png /home/necdet/.gemini/antigravity-ide/brain/3c32d06f-e6bf-4303-9a67-872a31c8dc6b/verification_snapshots/ 2>/dev/null || true
-
-echo "🛑 Stopping simulation..."
-kill -INT $SIM_PID 2>/dev/null || true
-sleep 3
-pkill -9 -f "system.launch.py|navigation.launch.py|workers.launch.py|queen_node|worker_node|rviz2|ign|gz|screen_recorder.py" 2>/dev/null || true
-
-echo "✅ Visual Verification Run Complete!"
+echo "✅ Visual Verification Run Complete! Outputs in $OUTPUT_DIR"

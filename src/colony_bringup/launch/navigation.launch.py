@@ -16,9 +16,9 @@ def generate_launch_description():
     fastdds_profile = os.path.join(colony_bringup_share, 'config', 'fastdds_shm.xml')
     set_fastdds = SetEnvironmentVariable('FASTRTPS_DEFAULT_PROFILES_FILE', fastdds_profile)
 
-    headless = LaunchConfiguration('headless', default='false')
-    random_seed = LaunchConfiguration('random_seed', default='1')
-    use_rviz = LaunchConfiguration('use_rviz', default='true')
+    headless = LaunchConfiguration('headless')
+    random_seed = LaunchConfiguration('random_seed')
+    use_rviz = LaunchConfiguration('use_rviz')
 
     rviz_config_file = os.path.join(colony_nav_share, 'rviz', 'multi_robot_nav2.rviz')
 
@@ -52,18 +52,22 @@ def generate_launch_description():
     )
 
     # 3. RViz2 Visualization Node (delayed by 8s so /map and TF are active before RViz opens)
+    rviz_env = {'QT_QPA_PLATFORM': 'xcb'}
+    nvidia_icd_path = '/usr/share/vulkan/icd.d/nvidia_icd.json'
+    if os.path.exists(nvidia_icd_path):
+        rviz_env.update({
+            '__NV_PRIME_RENDER_OFFLOAD': '1',
+            '__GLX_VENDOR_LIBRARY_NAME': 'nvidia',
+            'VK_ICD_FILENAMES': nvidia_icd_path,
+        })
+
     rviz_node = Node(
         package='rviz2',
         executable='rviz2',
         name='rviz2',
         arguments=['-d', rviz_config_file],
         parameters=[{'use_sim_time': True}],
-        additional_env={
-            'QT_QPA_PLATFORM': 'xcb',
-            '__NV_PRIME_RENDER_OFFLOAD': '1',
-            '__GLX_VENDOR_LIBRARY_NAME': 'nvidia',
-            'VK_ICD_FILENAMES': '/usr/share/vulkan/icd.d/nvidia_icd.json',
-        },
+        additional_env=rviz_env,
         condition=IfCondition(use_rviz),
         respawn=False,
         output='screen',

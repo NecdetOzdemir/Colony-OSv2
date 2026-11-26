@@ -22,7 +22,7 @@ class FCFSAllocator:
         allow_waiting_helpers: bool = False
     ) -> Optional[List[str]]:
         """Attempt to allocate required workers for a discovered box.
-        
+
         Args:
             box_id: Identifier of the discovered box.
             box_type: Box classification (1: Light/1 robot, 2: Medium/2 robots, 3: Heavy/3 robots).
@@ -31,7 +31,7 @@ class FCFSAllocator:
             active_coalition_workers: Set of workers currently engaged in an active coalition task.
             allow_waiting_helpers: If True (used during deadlock resolution), workers in WAITING
                                    state can also be recruited as helpers.
-                                    
+
         Returns:
             List of assigned worker IDs in order, or None if insufficient workers available.
         """

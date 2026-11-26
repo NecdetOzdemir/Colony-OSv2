@@ -8,38 +8,83 @@ import glob
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, SetEnvironmentVariable, TimerAction
+from launch.actions import (
+    DeclareLaunchArgument,
+    IncludeLaunchDescription,
+    OpaqueFunction,
+    SetEnvironmentVariable,
+    TimerAction,
+)
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
-def generate_launch_description():
-    # Automatically sweep away orphaned FastDDS shared memory and semaphores from previous dead runs
-    for shm_file in glob.glob('/dev/shm/fastrtps*') + glob.glob('/dev/shm/sem.fastrtps*'):
+def _active_fastdds_shm_bases():
+    """Return basenames of /dev/shm/fastrtps* files currently mapped by live processes."""
+    active_bases = set()
+    for maps_path in glob.glob('/proc/[0-9]*/maps'):
         try:
-            os.remove(shm_file)
-        except Exception:
+            with open(maps_path, 'r', errors='ignore') as f:
+                for line in f:
+                    if '/dev/shm/fastrtps' not in line:
+                        continue
+                    for token in line.split():
+                        if token.startswith('/dev/shm/fastrtps'):
+                            active_bases.add(os.path.basename(token.replace('(deleted)', '')))
+        except OSError:
             pass
+    return active_bases
 
+
+def _configure_runtime(context, *args, **kwargs):
+    # Sweep only orphaned FastDDS shared memory regular files owned by the current user
+    clean_shm = LaunchConfiguration('clean_shm').perform(context).lower() in ('true', '1', 'yes')
+    if clean_shm:
+        uid = os.getuid()
+        active_bases = _active_fastdds_shm_bases()
+        for shm_file in glob.glob('/dev/shm/fastrtps*') + glob.glob('/dev/shm/sem.fastrtps*'):
+            try:
+                fname = os.path.basename(shm_file)
+                if any(base in fname for base in active_bases):
+                    continue
+                if (
+                    os.path.isfile(shm_file)
+                    and not os.path.islink(shm_file)
+                    and os.stat(shm_file).st_uid == uid
+                ):
+                    os.remove(shm_file)
+            except OSError:
+                pass
+
+    actions = []
+    is_headless = LaunchConfiguration('headless').perform(context).lower() in ('true', '1', 'yes')
+    is_rviz = LaunchConfiguration('use_rviz').perform(context).lower() in ('true', '1', 'yes')
+    if not is_headless or is_rviz:
+        actions.append(SetEnvironmentVariable('QT_QPA_PLATFORM', 'xcb'))
+        nvidia_icd_path = '/usr/share/vulkan/icd.d/nvidia_icd.json'
+        if os.path.exists(nvidia_icd_path):
+            actions.extend([
+                SetEnvironmentVariable('__NV_PRIME_RENDER_OFFLOAD', '1'),
+                SetEnvironmentVariable('__GLX_VENDOR_LIBRARY_NAME', 'nvidia'),
+                SetEnvironmentVariable('VK_ICD_FILENAMES', nvidia_icd_path),
+            ])
+    return actions
+
+
+def generate_launch_description():
     colony_bringup_share = get_package_share_directory('colony_bringup')
     colony_worker_share = get_package_share_directory('colony_worker')
 
     fastdds_profile = os.path.join(colony_bringup_share, 'config', 'fastdds_shm.xml')
     set_fastdds = SetEnvironmentVariable('FASTRTPS_DEFAULT_PROFILES_FILE', fastdds_profile)
 
-    # Force stable XCB platform and NVIDIA RTX 3060 hardware offload across GUI processes
-    set_qt_platform = SetEnvironmentVariable('QT_QPA_PLATFORM', 'xcb')
-    set_nv_offload = SetEnvironmentVariable('__NV_PRIME_RENDER_OFFLOAD', '1')
-    set_nv_glx = SetEnvironmentVariable('__GLX_VENDOR_LIBRARY_NAME', 'nvidia')
-    set_nv_vulkan = SetEnvironmentVariable('VK_ICD_FILENAMES', '/usr/share/vulkan/icd.d/nvidia_icd.json')
-
-    headless = LaunchConfiguration('headless', default='true')
-    random_seed = LaunchConfiguration('random_seed', default='1')
-    use_rviz = LaunchConfiguration('use_rviz', default='true')
-    algorithm_mode = LaunchConfiguration('algorithm_mode', default='FCFS')
-    enable_queen = LaunchConfiguration('queen', default='true')
+    headless = LaunchConfiguration('headless')
+    random_seed = LaunchConfiguration('random_seed')
+    use_rviz = LaunchConfiguration('use_rviz')
+    algorithm_mode = LaunchConfiguration('algorithm_mode')
+    enable_queen = LaunchConfiguration('queen')
 
     # 1. Navigation + Gazebo simulation + RViz
     navigation_launch = IncludeLaunchDescription(
@@ -53,18 +98,21 @@ def generate_launch_description():
         }.items(),
     )
 
-    # 2. Autonomous Workers (delayed by 11s so Gazebo & all 3 Nav2 stacks are active)
+    # 2. Autonomous Workers (delayed by 16s so Gazebo & all 3 staggered Nav2 stacks are active)
     workers_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(colony_worker_share, 'launch', 'workers.launch.py')
-        )
+        ),
+        launch_arguments={
+            'random_seed': random_seed,
+        }.items(),
     )
     delayed_workers = TimerAction(
-        period=11.0,
+        period=16.0,
         actions=[workers_launch],
     )
 
-    # 3. Colony Queen Node (delayed by 12s)
+    # 3. Colony Queen Node (delayed by 17s)
     queen_node = Node(
         package='colony_queen',
         executable='queen_node',
@@ -77,16 +125,12 @@ def generate_launch_description():
         condition=IfCondition(enable_queen),
     )
     delayed_queen = TimerAction(
-        period=12.0,
+        period=17.0,
         actions=[queen_node],
     )
 
     return LaunchDescription([
         set_fastdds,
-        set_qt_platform,
-        set_nv_offload,
-        set_nv_glx,
-        set_nv_vulkan,
         DeclareLaunchArgument(
             'headless',
             default_value='true',
@@ -112,6 +156,12 @@ def generate_launch_description():
             default_value='true',
             description='Enable Colony Queen coordinator node',
         ),
+        DeclareLaunchArgument(
+            'clean_shm',
+            default_value='true',
+            description='Remove stale FastDDS shared memory files owned by current user',
+        ),
+        OpaqueFunction(function=_configure_runtime),
         navigation_launch,
         delayed_workers,
         delayed_queen,

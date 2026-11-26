@@ -9,20 +9,31 @@ import time
 from typing import List, Dict, Optional, Tuple
 from colony_config import config as c
 from colony_queen.fcfs_allocator import FCFSAllocator
+from colony_queen.auction_allocator import AuctionAllocator
+
+AUCTION_RETRY_COOLDOWN: float = 2.0
 
 
 class CoalitionManager:
     """Manages multi-robot coalition lifecycle, task phases (GATHER/DELIVER), and K2 deadlock resolution."""
 
-    def __init__(self, allocator: Optional[FCFSAllocator] = None):
+    def __init__(
+        self,
+        allocator: Optional[FCFSAllocator] = None,
+        algorithm_mode: str = c.AlgorithmMode.FCFS,
+        auction_allocator: Optional[AuctionAllocator] = None,
+    ):
+        self.algorithm_mode: str = (algorithm_mode or c.AlgorithmMode.FCFS).upper()
         self.allocator = allocator or FCFSAllocator()
-        
+        self.auction_allocator = auction_allocator or AuctionAllocator()
+
         # State tracking
         self.pending_boxes: Dict[str, dict] = {}
         self.priority_queue: List[str] = []
         self.active_coalitions: Dict[str, dict] = {}
         self.completed_tasks: List[dict] = []
-        
+        self._auction_retry_after: Dict[str, float] = {}
+
         # Worker tracking
         self.worker_states: Dict[str, str] = {
             w: c.WorkerState.EXPLORING for w in c.WORKER_IDS
@@ -31,8 +42,16 @@ class CoalitionManager:
             w: (c.ROBOT_START_POSITIONS[w][0], c.ROBOT_START_POSITIONS[w][1])
             for w in c.WORKER_IDS
         }
-        
+
         self.task_counter: int = 1
+
+    def _next_task_id(self) -> str:
+        task_id = f'task_{self.task_counter:03d}'
+        self.task_counter += 1
+        return task_id
+
+    def _is_auction_mode(self) -> bool:
+        return self.algorithm_mode == c.AlgorithmMode.AUCTION
 
     def on_box_discovered(
         self,
@@ -47,6 +66,8 @@ class CoalitionManager:
         if box_id in self.pending_boxes or any(tc['box_id'] == box_id for tc in self.active_coalitions.values()):
             return None
         if any(tc['box_id'] == box_id for tc in self.completed_tasks):
+            return None
+        if self.auction_allocator.has_open_auction_for_box(box_id):
             return None
 
         t_now = timestamp if timestamp is not None else time.time()
@@ -65,24 +86,63 @@ class CoalitionManager:
         self.worker_states[discovered_by] = c.WorkerState.WAITING
 
         # Try allocating immediately (exclude workers currently in an active coalition)
+        event = self._try_allocate_box(box_info, t_now, allow_waiting_helpers=False)
+        if event:
+            return event
+
+        if box_id not in self.priority_queue:
+            self.priority_queue.append(box_id)
+        # Check for K2 deadlock
+        return self.resolve_deadlock(t_now)
+
+    def _try_allocate_box(
+        self,
+        box_info: dict,
+        timestamp: float,
+        allow_waiting_helpers: bool = False,
+    ) -> Optional[dict]:
+        """Allocate a box directly (FCFS or Box-1) or open an auction (AUCTION Box-2/Box-3)."""
+        box_id = box_info['box_id']
+        box_type = box_info['box_type']
+        finder_id = box_info['discovered_by']
+        required_robots = int(box_info['required_robots'])
         active_workers = self._get_active_coalition_workers()
+
+        if self._is_auction_mode() and required_robots > 1:
+            if self.auction_allocator.has_open_auction_for_box(box_id):
+                return None
+            if finder_id in active_workers:
+                return None
+            eligible = self.auction_allocator.get_eligible_helpers(
+                finder_id=finder_id,
+                worker_states=self.worker_states,
+                active_coalition_workers=active_workers,
+                allow_waiting_helpers=allow_waiting_helpers,
+            )
+            if len(eligible) < (required_robots - 1):
+                return None
+            task_id = self._next_task_id()
+            if box_id in self.priority_queue:
+                self.priority_queue.remove(box_id)
+            return self.auction_allocator.open_auction(
+                task_id=task_id,
+                box_info=box_info,
+                eligible_helpers=eligible,
+                timestamp=timestamp,
+                allow_waiting_helpers=allow_waiting_helpers,
+            )
+
         assigned = self.allocator.allocate(
             box_id=box_id,
             box_type=box_type,
-            finder_id=discovered_by,
+            finder_id=finder_id,
             worker_states=self.worker_states,
             active_coalition_workers=active_workers,
-            allow_waiting_helpers=False
+            allow_waiting_helpers=allow_waiting_helpers,
         )
-
         if assigned:
-            task = self._create_coalition(box_info, assigned, t_now)
-            return task
-        else:
-            if box_id not in self.priority_queue:
-                self.priority_queue.append(box_id)
-            # Check for K2 deadlock
-            return self.resolve_deadlock(t_now)
+            return self._create_coalition(box_info, assigned, timestamp)
+        return None
 
     def _get_active_coalition_workers(self) -> set:
         """Return the set of worker IDs currently engaged in an active coalition."""
@@ -100,7 +160,7 @@ class CoalitionManager:
         timestamp: Optional[float] = None
     ) -> List[dict]:
         """Update worker state & position and check task progress/phase transitions.
-        
+
         Returns:
             List of generated task actions/events (e.g., DELIVER phase assignment, completed task).
         """
@@ -133,10 +193,25 @@ class CoalitionManager:
                         dist_target = math.hypot(wx - tx, wy - ty)
                         dist_box = math.hypot(wx - bx, wy - by)
 
-                        # Arrived if either within target tolerance OR within rendezvous vicinity of the box (<= 1.35m)
-                        if dist_target > (c.NAV2_GOAL_TOLERANCE + 0.35) and dist_box > 1.35:
+                        # Arrived if either within target tolerance OR close to box (<= 0.85m)
+                        if dist_target > (c.NAV2_GOAL_TOLERANCE + 0.35) and dist_box > 0.85:
                             all_at_gather = False
                             break
+
+                    if all_at_gather and req_robots >= 2:
+                        max_pair = 0.0
+                        for i in range(len(assigned)):
+                            p1 = self.worker_poses.get(assigned[i], (999.0, 999.0))
+                            for j in range(i + 1, len(assigned)):
+                                p2 = self.worker_poses.get(assigned[j], (999.0, 999.0))
+                                max_pair = max(max_pair, math.hypot(p1[0] - p2[0], p1[1] - p2[1]))
+                        elapsed = t_now - coalition.get('start_time', t_now)
+                        if req_robots >= 3:
+                            pair_limit = 1.65 if elapsed > 15.0 else 1.45
+                        else:
+                            pair_limit = 1.25 if elapsed > 15.0 else 1.05
+                        if max_pair > pair_limit:
+                            all_at_gather = False
 
                 if all_at_gather:
                     # Transition to DELIVER phase
@@ -147,15 +222,31 @@ class CoalitionManager:
                         c.DELIVERY_GOAL[1],
                         len(assigned)
                     )
-                    # Order assigned workers by current Y position to match deliv_targets Y order,
-                    # completely eliminating path crossover/interference during delivery transit
-                    if len(assigned) == 2:
-                        sorted_assigned = sorted(
-                            assigned,
-                            key=lambda w: self.worker_poses.get(w, (0, 0))[1]
-                        )
-                        assigned = sorted_assigned
+                    # Order assigned workers unanimously front-to-back along delivery transit so
+                    # assigned[0] is always the convoy Leader and followers trail without crossover.
+                    bx = coalition.get('box_x', 0.0)
+                    by = coalition.get('box_y', 0.0)
+                    corridor_y = float(min(c.CORRIDORS_Y, key=lambda cy: abs(cy - by)))
+                    gx, gy = c.DELIVERY_GOAL
+
+                    def _deliver_rem(wid: str) -> Tuple[float, str]:
+                        wx, wy = self.worker_poses.get(wid, (bx, by))
+                        if wx > -2.15:
+                            rem = (wx - (-2.15)) + math.hypot(-2.15 - gx, corridor_y - gy)
+                        else:
+                            rem = math.hypot(wx - gx, wy - gy)
+                        return (rem, wid)
+
+                    if len(assigned) >= 2:
+                        assigned = sorted(assigned, key=_deliver_rem)
                         coalition['assigned_workers'] = assigned
+
+                    # Align delivery fan-out slots with approach side (North vs South) so
+                    # Leader moves past the nearer slot and followers pull in cleanly behind it.
+                    if len(assigned) == 2 and corridor_y < 0.0:
+                        deliv_targets = [deliv_targets[1], deliv_targets[0]]
+                    elif len(assigned) == 3 and corridor_y < 0.0:
+                        deliv_targets = [deliv_targets[1], deliv_targets[0], deliv_targets[2]]
 
                     coalition['targets'] = deliv_targets
                     events.append({
@@ -176,7 +267,7 @@ class CoalitionManager:
                     all_at_deliver = True
                     gx, gy = c.DELIVERY_GOAL
 
-                    # 1. Box-Aware Check: The box must be physically transported into delivery zone (X <= -4.0m or dist <= 2.5m)
+                    # 1. Box-Aware Check: box must be transported into delivery zone (X <= -4.0m or dist <= 2.5m)
                     bx = coalition.get('current_box_x', coalition.get('box_x', 999.0))
                     by = coalition.get('current_box_y', coalition.get('box_y', 999.0))
                     dist_box_goal = math.hypot(bx - gx, by - gy)
@@ -187,6 +278,7 @@ class CoalitionManager:
                     # 2. Worker check: Workers physically present at target or inside delivery zone
                     if all_at_deliver:
                         arrived_count = 0
+                        all_near_zone = True
                         for idx, w in enumerate(assigned):
                             tx, ty = coalition['targets'][idx]
                             wx, wy = self.worker_poses.get(w, (999.0, 999.0))
@@ -196,10 +288,11 @@ class CoalitionManager:
                             worker_in_zone = (wx <= -3.6 and abs(wy) <= 2.8) or (dist_goal <= 2.50)
                             if dist_target <= (c.NAV2_GOAL_TOLERANCE + 0.65) or worker_in_zone:
                                 arrived_count += 1
+                            if req_robots >= 2 and not (wx <= -3.0 or dist_goal <= 3.20):
+                                all_near_zone = False
 
-                        # If box is already inside delivery zone, require at least majority (N-1) workers present
-                        min_required = req_robots if not in_delivery_zone else max(1, req_robots - 1)
-                        if arrived_count < min_required:
+                        min_required = max(1, req_robots - 1)
+                        if arrived_count < min_required or not all_near_zone:
                             all_at_deliver = False
 
                 if all_at_deliver:
@@ -228,38 +321,109 @@ class CoalitionManager:
             for w in coalition['assigned_workers']:
                 self.worker_states[w] = c.WorkerState.IDLE
 
+            # Clear retry cooldowns so queued boxes can re-auction immediately
+            self._auction_retry_after.clear()
+
             # Check priority queue for waiting boxes
-            next_task = self._try_dispatch_queue(t_now)
-            if next_task:
-                events.append({
-                    'action': 'ASSIGN_TASK',
-                    'task_id': next_task['task_id'],
-                    'box_id': next_task['box_id'],
-                    'box_type': next_task['box_type'],
-                    'phase': next_task['phase'],
-                    'assigned_workers': next_task['assigned_workers'],
-                    'targets': next_task['targets'],
-                })
+            next_event = self._try_dispatch_queue(t_now)
+            if next_event:
+                events.append(next_event)
 
         # 3. Check for K2 deadlock if no tasks were just dispatched
-        deadlock_task = self.resolve_deadlock(t_now)
-        if deadlock_task:
-            events.append({
-                'action': 'ASSIGN_TASK',
-                'task_id': deadlock_task['task_id'],
-                'box_id': deadlock_task['box_id'],
-                'box_type': deadlock_task['box_type'],
-                'phase': deadlock_task['phase'],
-                'assigned_workers': deadlock_task['assigned_workers'],
-                'targets': deadlock_task['targets'],
-            })
+        deadlock_event = self.resolve_deadlock(t_now)
+        if deadlock_event:
+            events.append(deadlock_event)
 
         return events
 
-    def _create_coalition(self, box_info: dict, assigned: List[str], timestamp: float) -> dict:
+    def on_bid_received(
+        self,
+        task_id: str,
+        worker_id: str,
+        cost_distance: float,
+        timestamp: Optional[float] = None,
+    ) -> List[dict]:
+        """Process incoming BidResponse; close auction early if all eligible helpers responded."""
+        if not self._is_auction_mode():
+            return []
+
+        t_now = timestamp if timestamp is not None else time.time()
+        active_workers = self._get_active_coalition_workers()
+        accepted, all_received = self.auction_allocator.record_bid(
+            task_id=task_id,
+            worker_id=worker_id,
+            cost_distance=cost_distance,
+            active_coalition_workers=active_workers,
+        )
+        if not accepted or not all_received:
+            return []
+
+        return self._finalize_auction(task_id, t_now, reason='all_bids_received')
+
+    def check_auctions(self, timestamp: Optional[float] = None) -> List[dict]:
+        """Evaluate expired auctions and retry eligible queued boxes after cooldown."""
+        if not self._is_auction_mode():
+            return []
+
+        t_now = timestamp if timestamp is not None else time.time()
+        events: List[dict] = []
+
+        for task_id in self.auction_allocator.get_expired_auction_ids(t_now):
+            events.extend(self._finalize_auction(task_id, t_now, reason='timeout'))
+
+        queued_event = self._try_dispatch_queue(t_now)
+        if queued_event:
+            events.append(queued_event)
+
+        deadlock_event = self.resolve_deadlock(t_now)
+        if deadlock_event:
+            events.append(deadlock_event)
+
+        return events
+
+    def _finalize_auction(self, task_id: str, timestamp: float, reason: str) -> List[dict]:
+        """Close an auction, create coalition on success or re-queue on insufficient bids."""
+        active_workers = self._get_active_coalition_workers()
+        winners, summary = self.auction_allocator.close_auction(
+            task_id=task_id,
+            timestamp=timestamp,
+            active_coalition_workers=active_workers,
+            reason=reason,
+        )
+        if summary is None:
+            return []
+
+        box_info = summary['box_info']
+        box_id = summary['box_id']
+
+        if winners:
+            task = self._create_coalition(box_info, winners, timestamp, task_id=task_id)
+            task['auction_summary'] = summary
+            self._auction_retry_after.pop(box_id, None)
+            return [task]
+
+        # Insufficient bids -> keep box in pending_boxes & priority_queue with retry cooldown
+        self.pending_boxes[box_id] = box_info
+        if box_id not in self.priority_queue:
+            self.priority_queue.append(box_id)
+        self._auction_retry_after[box_id] = timestamp + AUCTION_RETRY_COOLDOWN
+        return [{
+            'action': 'AUCTION_FAILED',
+            'task_id': task_id,
+            'box_id': box_id,
+            'auction_summary': summary,
+        }]
+
+    def _create_coalition(
+        self,
+        box_info: dict,
+        assigned: List[str],
+        timestamp: float,
+        task_id: Optional[str] = None,
+    ) -> dict:
         box_id = box_info['box_id']
-        task_id = f'task_{self.task_counter:03d}'
-        self.task_counter += 1
+        if task_id is None:
+            task_id = self._next_task_id()
 
         if box_id in self.pending_boxes:
             del self.pending_boxes[box_id]
@@ -310,23 +474,18 @@ class CoalitionManager:
 
         # Sort priority queue: az robot isteyen önce (1 > 2 > 3), eşitlikte eski keşif
         self._sort_priority_queue()
-        active_workers = self._get_active_coalition_workers()
 
         for box_id in list(self.priority_queue):
             box_info = self.pending_boxes.get(box_id)
             if not box_info:
                 continue
+            retry_at = self._auction_retry_after.get(box_id, 0.0)
+            if timestamp < retry_at:
+                continue
 
-            assigned = self.allocator.allocate(
-                box_id=box_id,
-                box_type=box_info['box_type'],
-                finder_id=box_info['discovered_by'],
-                worker_states=self.worker_states,
-                active_coalition_workers=active_workers,
-                allow_waiting_helpers=False
-            )
-            if assigned:
-                return self._create_coalition(box_info, assigned, timestamp)
+            event = self._try_allocate_box(box_info, timestamp, allow_waiting_helpers=False)
+            if event:
+                return event
 
         return None
 
@@ -337,6 +496,7 @@ class CoalitionManager:
         lower-priority boxes to form a coalition for the highest-priority box.
         """
         active_workers = self._get_active_coalition_workers()
+        auction_finders = self.auction_allocator.get_auction_finder_workers()
 
         free_workers = [
             w for w, st in self.worker_states.items()
@@ -344,7 +504,7 @@ class CoalitionManager:
         ]
         waiting_workers = [
             w for w, st in self.worker_states.items()
-            if st == c.WorkerState.WAITING and w not in active_workers
+            if st == c.WorkerState.WAITING and w not in active_workers and w not in auction_finders
         ]
 
         if len(free_workers) > 0 or len(waiting_workers) < 2:
@@ -361,17 +521,13 @@ class CoalitionManager:
             box_info = self.pending_boxes.get(box_id)
             if not box_info:
                 continue
+            retry_at = self._auction_retry_after.get(box_id, 0.0)
+            if timestamp < retry_at:
+                continue
 
-            assigned = self.allocator.allocate(
-                box_id=box_id,
-                box_type=box_info['box_type'],
-                finder_id=box_info['discovered_by'],
-                worker_states=self.worker_states,
-                active_coalition_workers=active_workers,
-                allow_waiting_helpers=True
-            )
-            if assigned:
-                return self._create_coalition(box_info, assigned, timestamp)
+            event = self._try_allocate_box(box_info, timestamp, allow_waiting_helpers=True)
+            if event:
+                return event
 
         return None
 

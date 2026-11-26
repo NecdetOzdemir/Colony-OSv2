@@ -12,6 +12,8 @@
   <depend>colony_config</depend>
   <depend>geometry_msgs</depend>
   <depend>std_msgs</depend>
+  <depend>tf2_msgs</depend>
+  <depend>visualization_msgs</depend>
   <depend>ros_gz_interfaces</depend>
 
   <test_depend>pytest</test_depend>

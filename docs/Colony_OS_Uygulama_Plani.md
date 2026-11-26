@@ -2,8 +2,8 @@
 
 Proje: Kraliçe-İşçi modeline dayalı çok robotlu görev yönetimi
 Kaynak: "COLONY-OS: Master Mühendislik Şartnamesi ve AI Çalışma Planı" + Colony_OS_Project_Plan.docx
-Durum: FAZ 3 TAMAMLANDI & ONAYLANDI ✅ (Faz 1, Faz 2A, Faz 2B ve Faz 3 başarıyla doğrulandı. Sıradaki: FAZ 4).
-Tarih: 20 Ekim 2026 (Son Güncelleme)
+Durum: FAZ 5B TAMAMLANDI & DOĞRULANDI ✅ (Faz 1, 2A, 2B, 3, 4, 5A ve 5B doğrulandı. Sıradaki: FAZ 6–7 Logger ve Karşılaştırma Analizi).
+Tarih: 24 Kasım 2026 (Son Güncelleme)
 
 ## 0. Nasıl İlerleyeceğiz
 
@@ -266,7 +266,7 @@ Kabul kriteri: Birim testleri geçer; 1/2/3 robotlu koalisyonlar kurulur; GATHER
   - Hiç teklif gelmezse görev priority_queue'ya alınır ve robotlar boşaldığında yeniden açık artırma yapılır
 - Mod seçimi config/launch parametresi ile yapılır: ALGORITHM_MODE ∈ {FCFS, AUCTION}.
 
-### 🛑 CHECKPOINT 5B — Doğrulama
+### 🛑 CHECKPOINT 5B — Doğrulama [✅ DOĞRULANDI - 24.11.2026]
 
 ```
 ros2 launch colony_bringup system.launch.py algorithm_mode:=AUCTION random_seed:=1
@@ -276,6 +276,7 @@ ros2 topic echo /task_assignment
 ```
 
 Kabul kriteri: Her açık artırmada en düşük cost_distance değerine sahip robot(lar) seçilir; log'da teklifler ve kazanan görünür.
+**Doğrulama Sonucu:** ✅ Başarıyla doğrulandı. `auction_allocator.py` (ROS-bağımsız), `coalition_manager.py` (`AUCTION` + K2 kilitlenme ihalesi + yeniden deneme bekleme süresi), `queen_node.py` (`/bid_request`, `/bid_response`) ve `worker_node.py` (`/worker_k/compute_path_to_pose` gerçek Nav2 yol uzunluğu teklifi) entegre edildi. `17/17` pytest birim testi (`0.34 sn`) geçti. Canlı `AUCTION` (`random_seed:=1`) simülasyonunda 5 çok-robotlu ihalenin tamamı (`17–61 ms`) en kısa yollu işçiyi seçerek erken kapandı (`box_medium_1`: `worker_2: 7.95 m` vs `worker_1: 11.67 m`; `box_medium_4`: `worker_2: 4.94 m` vs `worker_1: 6.40 m`) ve `sim-vision` ile RViz2 görsel kanıtı (`.agent_vision/sim_verify.png`) doğrulandı.
 
 ## 10. FAZ 6 ve 7 — Logger ve Karşılaştırma Analizi
 
@@ -337,10 +338,10 @@ Kabul kriteri: 10 CSV dosyası doğru sütun sırasıyla oluşur; özet tablo ve
 | Faz 2A | Depo dünyası, kutu spawner | Tamamlandı & Onaylandı ✅ (18.10.2026) |
 | Faz 2B | Robotlar, bridge | Tamamlandı & Onaylandı ✅ (18.10.2026) |
 | Faz 3 | Harita, multi-robot Nav2 | Tamamlandı & Onaylandı ✅ (20.10.2026) |
-| Faz 4 | Keşif, kutu algılama | Sıradaki (Başlamaya Hazır) |
-| Faz 5A | Kraliçe FCFS, koalisyon | Başlamadı |
-| Faz 5B | Auction | Başlamadı |
-| Faz 6–7 | Logger, analiz | Başlamadı |
+| Faz 4 | Keşif, kutu algılama | Tamamlandı & Onaylandı ✅ (20.10.2026) |
+| Faz 5A | Kraliçe FCFS, koalisyon | Tamamlandı & Onaylandı ✅ (20.10.2026) |
+| Faz 5B | Auction (Açık Artırma) | Tamamlandı & Doğrulandı ✅ (24.11.2026) |
+| Faz 6–7 | Logger, analiz | Sıradaki (Kullanıcı Onayını Bekliyor) |
 
 ## 13. Akademik Sunum ve Rapor Notları (Kod Dışı)
 

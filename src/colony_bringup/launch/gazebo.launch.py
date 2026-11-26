@@ -13,6 +13,10 @@ def launch_setup(context, *args, **kwargs):
     headless_str = LaunchConfiguration('headless').perform(context).lower()
     is_headless = headless_str in ['true', '1', 'yes']
     random_seed = LaunchConfiguration('random_seed').perform(context)
+    try:
+        seed_val = int(random_seed)
+    except ValueError as exc:
+        raise RuntimeError(f"Invalid random_seed '{random_seed}': must be an integer") from exc
 
     colony_desc_share = get_package_share_directory('colony_description')
     ros_gz_sim_share = get_package_share_directory('ros_gz_sim')
@@ -36,7 +40,10 @@ def launch_setup(context, *args, **kwargs):
         PythonLaunchDescriptionSource(
             os.path.join(ros_gz_sim_share, 'launch', 'gz_sim.launch.py')
         ),
-        launch_arguments={'gz_args': gz_args}.items(),
+        launch_arguments={
+            'gz_args': gz_args,
+            'on_exit_shutdown': 'true',
+        }.items(),
     )
 
     # 2. Box Spawner Node
@@ -45,7 +52,7 @@ def launch_setup(context, *args, **kwargs):
         executable='box_spawner.py',
         name='box_spawner',
         parameters=[{
-            'random_seed': int(random_seed),
+            'random_seed': seed_val,
             'world_name': 'warehouse',
         }],
         output='screen',

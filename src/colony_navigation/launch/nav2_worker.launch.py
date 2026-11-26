@@ -5,7 +5,6 @@ Unifies AMCL and navigation nodes under a single lifecycle manager with explicit
 and zero duplicate map_servers (AMCL subscribes to global /map).
 """
 
-import os
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, SetEnvironmentVariable, TimerAction
 from launch.substitutions import LaunchConfiguration
@@ -145,7 +144,6 @@ def generate_launch_description():
                     package='nav2_lifecycle_manager',
                     executable='lifecycle_manager',
                     name='lifecycle_manager_navigation',
-                    namespace=namespace,
                     output='screen',
                     arguments=['--ros-args', '--log-level', log_level],
                     parameters=[

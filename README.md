@@ -19,30 +19,37 @@ Rather than relying on static First-Come, First-Served (FCFS) heuristics, Colony
 
 ```text
 Colony-OSv2/
-├── colony_bringup/          # Master multi-robot simulation and RViz2 launch orchestration
-├── colony_description/      # Gazebo SDF warehouse world (15m x 10m), TurtleBot3 URDFs, meshes
-├── colony_interfaces/       # Custom ROS 2 msg/srv definitions (WorkerStatus, BoxDiscovered, TaskAssignment)
-├── colony_queen/            # Centralized Queen node: fleet monitoring, coalition sizing, auction allocator
-└── colony_worker/           # Worker robot node: Nav2 waypoint navigation & 2D LiDAR detection
+├── src/
+│   ├── colony_bringup/      # Master simulation, Gazebo/Nav2/RViz2 launch orchestration & FastDDS profile
+│   ├── colony_config/       # Centralized warehouse geometry, box specs, seed placement & topic constants
+│   ├── colony_description/  # 15m x 10m warehouse SDF, TurtleBot3 Burger URDF/SDF, maps & spawners
+│   ├── colony_interfaces/   # Custom ROS 2 msgs (BoxDiscovery, WorkerStatus, BidRequest, BidResponse, TaskAssignment)
+│   ├── colony_logger/       # Experiment metrics & CSV logging package skeleton
+│   ├── colony_navigation/   # Namespaced multi-robot Nav2 configs (AMCL, NavfnPlanner, RPP) & TF relay
+│   ├── colony_queen/        # Centralized Queen: FCFS & AUCTION allocators, coalition & smooth 3D box transport
+│   └── colony_worker/       # Autonomous workers: patrol explorer, LOS box detector & Leader-Follower convoy controller
+└── tests/
+    └── e2e/                 # 4-tier automated test suite (static contracts, boundaries, combinations & live physics)
 ```
 
 ### 🐝 Core Components
 
 1. **Colony Queen (`colony_queen`):**
    - Centralized, software-only coordination node running in the ROS 2 computational graph.
+   - Supports both **FCFS** and **AUCTION** allocation modes (evaluating real Nav2 `ComputePathToPose` path costs from eligible workers).
    - Dynamically sizes multi-robot coalitions based on detected box mass:
      - **Light Box (5 kg):** 1 Worker Robot
-     - **Medium Box (15 kg):** 2 Worker Robots (cooperative spatial transport)
+     - **Medium Box (15 kg):** 2 Worker Robots (cooperative convoy transport)
      - **Heavy Box (30 kg):** 3 Worker Robots (full coalition)
-   - Evaluates worker bids based on Euclidean distance to minimize fleet travel distance and idle time.
+   - Smooth 20 Hz shelf-safe box transport (`SmoothBoxCarrier`) and K2 deadlock resolution.
 
 2. **Autonomous Workers (`colony_worker`):**
-   - Independent, namespaced Navigation 2 (Nav2) stacks for autonomous path planning (`NavfnPlanner`) and obstacle avoidance (`DWBLocalPlanner`).
-   - 2D planar GPU LiDAR (360° beams, 3.5m range) sensory perception for real-time payload discovery.
-   - Adaptive Monte Carlo Localization (AMCL) referencing a static warehouse map.
+   - Independent, namespaced Navigation 2 (Nav2) stacks using `NavfnPlanner` with corridor-centered global inflation and `RegulatedPurePursuitController` (RPP) for smooth, stall-free trajectory tracking.
+   - **Leader–Follower Trail Convoy (`convoy_controller.py`):** During multi-robot `DELIVER`, the Leader plans around floor boxes/shelves while followers smoothly track the Leader's recorded trail via Pure-Pursuit with teammate-masked LiDAR safety shielding and proportional Leader `SpeedLimit` pacing.
+   - 2D planar GPU LiDAR (360° beams, 3.5m range), shelf line-of-sight proximity detection, and Adaptive Monte Carlo Localization (AMCL) referencing a static warehouse map.
 
 3. **Inter-Process Middleware:**
-   - Tuned **eProsima FastDDS** with Shared Memory (SHM) transport (`fastdds_shm.xml`) for zero-copy high-throughput sensor and transform relaying.
+   - Tuned **eProsima FastDDS** with Shared Memory (SHM) + UDPv4 transport (`fastdds_shm.xml`) for low-latency sensor and transform relaying.
 
 ---
 
@@ -86,17 +93,30 @@ Colony-OSv2/
 ## 🎮 Running the Simulation
 
 ### 1. Launch Multi-Robot Simulation with GUI (Gazebo + RViz2)
+Automatically picks a fresh random box layout each run (override with `random_seed:=1` to replay a fixed layout):
 ```bash
-./run_gui.sh
+./run_gui.sh algorithm_mode:=AUCTION
+```
+*(Or `./run_gui.sh algorithm_mode:=FCFS random_seed:=1`)*
+
+### 2. Run Headless 10-Box Benchmark
+```bash
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+python3 run_headless_10box_test.py --mode AUCTION --seed random
 ```
 
-### 2. Run Automated Verification Test (Headless Mode)
+### 3. Run Automated Unit & Static Contract Tests
+```bash
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+python3 -m pytest src/colony_*/test -v
+python3 -m pytest -c tests/e2e/pytest.ini -m static_contract -q
+```
+
+### 4. Run Visual Recording Verification Script
 ```bash
 ./run_verification.sh
-```
-Or run the 10-box benchmark test:
-```bash
-python3 run_headless_10box_test.py
 ```
 
 ---
