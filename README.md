@@ -17,6 +17,34 @@ Rather than relying on static First-Come, First-Served (FCFS) heuristics, Colony
 
 ## 🏛️ System Architecture
 
+```mermaid
+flowchart LR
+    subgraph GZ["Gazebo Fortress (15m x 10m Warehouse)"]
+        W["3x TurtleBot3 Burger (360° LiDAR, DiffDrive)"]
+        B["10x Payload Boxes (4 Light, 4 Medium, 2 Heavy)"]
+    end
+
+    subgraph WORKERS["Autonomous Workers (worker_1..3)"]
+        NAV["Namespaced Nav2: AMCL + NavfnPlanner + RPP"]
+        DET["BoxDetector (LOS + Proximity) & RegionalExplorer"]
+        CONV["Leader-Follower Convoy (Trail Pure-Pursuit + SpeedLimit)"]
+    end
+
+    subgraph QUEEN["Colony Queen (Centralized Coordinator)"]
+        ALLOC["FCFS / AUCTION Allocator (ComputePathToPose Bids)"]
+        COAL["CoalitionManager (GATHER to DELIVER + K2 Deadlock)"]
+        TRANS["SmoothBoxCarrier (20 Hz Shelf-Safe Transport)"]
+    end
+
+    GZ <-->|"ros_gz_bridge (FastDDS SHM+UDP)"| WORKERS
+    DET -->|"/box_discovered"| QUEEN
+    WORKERS -->|"/worker_status"| QUEEN
+    QUEEN -->|"/bid_request"| WORKERS
+    WORKERS -->|"/bid_response"| QUEEN
+    QUEEN -->|"/task_assignment"| WORKERS
+    TRANS -->|"/world/warehouse/set_pose & remove"| GZ
+```
+
 ```text
 Colony-OSv2/
 ├── src/
@@ -118,6 +146,18 @@ python3 -m pytest -c tests/e2e/pytest.ini -m static_contract -q
 ```bash
 ./run_verification.sh
 ```
+
+---
+
+## 🇹🇷 Türkçe Özet
+
+**Colony-OSv2**, endüstriyel depo içi lojistik senaryolarında (15m × 10m depo, 4 sabit raf, 3 TurtleBot3 Burger robot ve 10 farklı ağırlıkta kutu) **Kraliçe–İşçi (Queen–Worker)** mimarisiyle çoklu robot görev paylaşımı (MRTA) ve dinamik koalisyon yönetimi sağlayan ROS 2 Humble + Gazebo Fortress simülasyon sistemidir.
+
+### Öne Çıkan Özellikler
+- **Çift Görev Dağıtım Modu (`FCFS` & `AUCTION`):** Hafif (1 robot), orta (2 robot) ve ağır (3 robot) kutular için gerçek Nav2 `ComputePathToPose` yol maliyeti üzerinden açık artırma tabanlı veya FCFS görev ataması ve K2 kilitlenme (deadlock) çözümü.
+- **Akıcı Navigasyon (`RegulatedPurePursuitController`):** Koridor-merkezli global şişirme (`NavfnPlanner`) ve RPP yerel denetleyici ile açık koridorlarda takılmadan akıcı seyir.
+- **Lider–Takipçi Konvoy Taşımacılığı (`convoy_controller.py`):** Ortak `DELIVER` fazında Lider robot engellerin etrafından tek güvenli rota çizer; takipçiler takım arkadaşını maskeleyen lidar kalkanı ile Liderin izini Pure-Pursuit üzerinden takip eder, Lider ise `SpeedLimit` ile hızını yumuşak ölçekler.
+- **Rastgele Başlangıç Yerleşimi & Otomatik Test Altyapısı:** `./run_gui.sh` her açılışta otomatik yeni seed ve kutu açısı üretir (sabit seed ile tekrarlanabilir); `src/colony_*/test` (49 birim testi) ve `tests/e2e/` (4 katmanlı E2E paketi) ile doğrulanır.
 
 ---
 
