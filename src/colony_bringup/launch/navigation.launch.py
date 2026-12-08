@@ -15,6 +15,9 @@ def generate_launch_description():
 
     fastdds_profile = os.path.join(colony_bringup_share, 'config', 'fastdds_shm.xml')
     set_fastdds = SetEnvironmentVariable('FASTRTPS_DEFAULT_PROFILES_FILE', fastdds_profile)
+    set_localhost_only = SetEnvironmentVariable('ROS_LOCALHOST_ONLY', '1')
+    set_ign_ip = SetEnvironmentVariable('IGN_IP', '127.0.0.1')
+    set_gz_ip = SetEnvironmentVariable('GZ_IP', '127.0.0.1')
 
     headless = LaunchConfiguration('headless')
     random_seed = LaunchConfiguration('random_seed')
@@ -79,6 +82,9 @@ def generate_launch_description():
 
     return LaunchDescription([
         set_fastdds,
+        set_localhost_only,
+        set_ign_ip,
+        set_gz_ip,
         DeclareLaunchArgument(
             'headless',
             default_value='true',

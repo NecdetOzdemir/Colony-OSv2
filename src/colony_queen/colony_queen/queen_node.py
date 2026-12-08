@@ -2,6 +2,7 @@
 queen_node.py - Centralized Colony-OS Queen Node managing task allocation, coalition dispatch, and smooth transport.
 """
 
+import math
 from typing import Dict, Tuple
 import rclpy
 from rclpy.node import Node
@@ -24,12 +25,13 @@ class QueenNode(Node):
     def __init__(self):
         super().__init__('queen_node')
 
-        self.declare_parameter('algorithm_mode', c.AlgorithmMode.FCFS)
+        self.declare_parameter('algorithm_mode', c.ALGORITHM_MODE)
         self.algorithm_mode = self.get_parameter('algorithm_mode').get_parameter_value().string_value.upper()
 
         self.coalition_manager = CoalitionManager(algorithm_mode=self.algorithm_mode)
         self.box_carrier = SmoothBoxCarrier()
         self._live_worker_poses: Dict[str, Tuple[float, float]] = {}
+        self._live_box_poses: Dict[str, Tuple[float, float, int]] = {}
 
         self.box_sub = self.create_subscription(
             BoxDiscovery,
@@ -100,6 +102,19 @@ class QueenNode(Node):
             f'Queen Node active! Mode: {self.algorithm_mode}, Target Boxes: {c.TOTAL_BOX_COUNT}'
         )
 
+    @staticmethod
+    def _extract_box_entity(frame_id: str):
+        for part in frame_id.strip('/').split('/'):
+            if part.startswith('box_'):
+                if 'light' in part:
+                    return part, 1
+                if 'medium' in part:
+                    return part, 2
+                if 'heavy' in part:
+                    return part, 3
+                return part, 1
+        return None
+
     def _pose_info_callback(self, msg: TFMessage):
         for t in msg.transforms:
             name = t.child_frame_id.strip('/')
@@ -108,23 +123,63 @@ class QueenNode(Node):
                     float(t.transform.translation.x),
                     float(t.transform.translation.y),
                 )
+            else:
+                box_info = self._extract_box_entity(name)
+                if box_info is not None:
+                    box_id, box_type = box_info
+                    self._live_box_poses[box_id] = (
+                        float(t.transform.translation.x),
+                        float(t.transform.translation.y),
+                        box_type,
+                    )
+
+    def _resolve_physical_box(self, vis_id: str, box_type: int, est_x: float, est_y: float):
+        """Bind a visual RGB-D box report to its closest uncompleted Gazebo entity for grasping."""
+        if vis_id.startswith('box_') or not self._live_box_poses:
+            return vis_id, box_type, est_x, est_y
+
+        completed_ids = {tc['box_id'] for tc in self.coalition_manager.completed_tasks}
+        best_same = None
+        best_same_d = 1.4
+        best_any = None
+        best_any_d = 1.0
+
+        for entity_id, (gx, gy, gtype) in self._live_box_poses.items():
+            if entity_id in completed_ids:
+                continue
+            d = math.hypot(gx - est_x, gy - est_y)
+            if gtype == box_type and d < best_same_d:
+                best_same_d = d
+                best_same = (entity_id, gtype, gx, gy)
+            if d < best_any_d:
+                best_any_d = d
+                best_any = (entity_id, gtype, gx, gy)
+
+        if best_same is not None:
+            return best_same
+        if best_any is not None:
+            return best_any
+        return vis_id, box_type, est_x, est_y
 
     def _box_discovered_callback(self, msg: BoxDiscovery):
         t_now = self.get_clock().now().nanoseconds / 1e9
+        box_id, box_type, bx, by = self._resolve_physical_box(
+            msg.box_id, int(msg.box_type), float(msg.x), float(msg.y)
+        )
         self.get_logger().info(
-            f'[Queen] Discovery received: {msg.box_id} (Type {msg.box_type}) '
-            f'by {msg.discovered_by} at ({msg.x:.2f}, {msg.y:.2f})'
+            f'[Queen] Discovery received: {msg.box_id} -> bound {box_id} (Type {box_type}) '
+            f'by {msg.discovered_by} at ({bx:.2f}, {by:.2f})'
         )
 
-        spec = c.BOX_SPECS.get(msg.box_type, c.BOX_SPECS[1])
-        self.box_carrier.init_box(msg.box_id, msg.x, msg.y, float(spec['size']), t_now)
-        self._publish_box_marker(msg.box_id, msg.box_type, msg.x, msg.y)
+        spec = c.BOX_SPECS.get(box_type, c.BOX_SPECS[1])
+        self.box_carrier.init_box(box_id, bx, by, float(spec['size']), t_now)
+        self._publish_box_marker(box_id, box_type, bx, by)
 
         event = self.coalition_manager.on_box_discovered(
-            box_id=msg.box_id,
-            box_type=msg.box_type,
-            x=msg.x,
-            y=msg.y,
+            box_id=box_id,
+            box_type=box_type,
+            x=bx,
+            y=by,
             discovered_by=msg.discovered_by,
             timestamp=t_now,
         )

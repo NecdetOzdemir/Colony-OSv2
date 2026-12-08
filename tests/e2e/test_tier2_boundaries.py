@@ -58,19 +58,18 @@ def test_box_positions_valid_across_seeds_1_2_3_5_10_42():
     c = import_colony_config()
     seeds = (1, 2, 3, 5, 10, 42)
     layouts = []
+    bx_min, bx_max = c.BOX_SPAWN_X_BOUNDS
+    by_min, by_max = c.BOX_SPAWN_Y_BOUNDS
     for seed in seeds:
         boxes = c.get_ground_truth_box_positions(seed=seed)
         assert len(boxes) == 10, f"seed={seed} produced {len(boxes)} boxes"
         coords = list(boxes.values())
         for x, y, btype in coords:
-            assert -1.5 <= x <= 6.5
-            assert any(
-                abs(y - cy) <= c.BOX_SPAWN_CORRIDOR_DEVIATION + 1e-6
-                for cy in c.CORRIDORS_Y
-            )
+            assert bx_min <= x <= bx_max
+            assert by_min <= y <= by_max
             half = c.BOX_SPECS[btype]["size"] / 2.0
-            assert not c.is_point_inside_shelf(x, y, margin=half + 0.14)
-            assert not c.is_point_outside_warehouse(x, y, margin=half + 0.29)
+            assert not c.is_point_inside_shelf(x, y, margin=half + 0.44)
+            assert not c.is_point_outside_warehouse(x, y, margin=half + 0.54)
 
         for i in range(len(coords)):
             for j in range(i + 1, len(coords)):
@@ -95,8 +94,9 @@ def test_impossible_box_placement_raises_runtime_error(monkeypatch):
     with pytest.raises(RuntimeError):
         c.get_ground_truth_box_positions(seed=1)
 
-    monkeypatch.setattr(c, "MIN_BOX_DISTANCE", 1.5)
-    monkeypatch.setattr(c, "BOX_SPAWN_X_BOUNDS", (10.0, 11.0))
+    monkeypatch.setattr(c, "MIN_BOX_DISTANCE", 2.5)
+    monkeypatch.setattr(c, "BOX_SPAWN_X_BOUNDS", (-0.5, 0.5))
+    monkeypatch.setattr(c, "BOX_SPAWN_Y_BOUNDS", (-0.5, 0.5))
     with pytest.raises(RuntimeError):
         c.get_ground_truth_box_positions(seed=1)
 
@@ -104,40 +104,41 @@ def test_impossible_box_placement_raises_runtime_error(monkeypatch):
 @pytest.mark.tier2
 @pytest.mark.static_contract
 def test_shelf_and_wall_margin_boundaries():
-    """T2-A3: Shelf & wall boundary predicates match exact margin rules."""
+    """T2-A3: Obstacle & wall boundary predicates match exact margin rules."""
     c = import_colony_config()
-    margin = 0.25
-    # shelf_1 is X in [-2.0, 4.0], Y in [2.7, 3.3]
-    assert c.is_point_inside_shelf(-2.0 - margin + 0.01, 2.7, margin=margin)
-    assert not c.is_point_inside_shelf(
-        -2.0 - margin - 0.01, 2.7, margin=margin
-    )
-    assert c.is_point_inside_shelf(1.0, 2.7 - margin + 0.01, margin=margin)
-    assert not c.is_point_inside_shelf(1.0, 2.7 - margin - 0.01, margin=margin)
+    margin = 0.28
+    # hub_center is X in [-1.2, 1.2], Y in [-1.2, 1.2]
+    assert c.is_point_inside_shelf(-1.2 - margin + 0.01, 0.0, margin=margin)
+    assert not c.is_point_inside_shelf(-1.2 - margin - 0.01, 0.0, margin=margin)
+    assert c.is_point_inside_shelf(0.0, 1.2 + margin - 0.01, margin=margin)
+    assert not c.is_point_inside_shelf(0.0, 1.2 + margin + 0.01, margin=margin)
 
     w_margin = 0.4
-    assert c.is_point_outside_warehouse(-7.5 + w_margin, 0.0, margin=w_margin)
+    wx_min, _ = c.WAREHOUSE_X_BOUNDS
+    _, wy_max = c.WAREHOUSE_Y_BOUNDS
+    assert c.is_point_outside_warehouse(wx_min + w_margin, 0.0, margin=w_margin)
     assert not c.is_point_outside_warehouse(
-        -7.5 + w_margin + 0.01, 0.0, margin=w_margin
+        wx_min + w_margin + 0.01, 0.0, margin=w_margin
     )
-    assert c.is_point_outside_warehouse(0.0, 5.0 - w_margin, margin=w_margin)
+    assert c.is_point_outside_warehouse(0.0, wy_max - w_margin, margin=w_margin)
     assert not c.is_point_outside_warehouse(
-        0.0, 5.0 - w_margin - 0.01, margin=w_margin
+        0.0, wy_max - w_margin - 0.01, margin=w_margin
     )
 
 
 @pytest.mark.tier2
 @pytest.mark.static_contract
 def test_k5_offsets_near_shelf_3_and_east_wall():
-    """T2-A4: K5 offsets near shelf edge & NE corner remain safe & finite."""
+    """T2-A4: K5 offsets near obstacle edge & NE corner remain safe & finite."""
     c = import_colony_config()
-    for center in ((1.0, 1.75), (7.1, 4.4)):
+    for center in ((2.0, 2.5), (17.3, 11.2)):
         for n in (1, 2, 3):
             offsets = c.get_safe_target_offsets(center[0], center[1], n)
             assert len(offsets) == n
             for x, y in offsets:
                 assert math.isfinite(x) and math.isfinite(y)
-                assert -7.5 <= x <= 7.5 and -5.0 <= y <= 5.0
+                assert c.WAREHOUSE_X_BOUNDS[0] <= x <= c.WAREHOUSE_X_BOUNDS[1]
+                assert c.WAREHOUSE_Y_BOUNDS[0] <= y <= c.WAREHOUSE_Y_BOUNDS[1]
                 assert not c.is_point_inside_shelf(x, y, margin=0.05)
 
 
@@ -177,19 +178,18 @@ def test_offsets_zero_or_extreme_robot_count():
 @pytest.mark.tier2
 @pytest.mark.static_contract
 def test_map_pgm_boundary_alignment_precision():
-    """T2-B1: map.pgm shelf & corridor pixels align with warehouse geometry."""
+    """T2-B1: map.pgm obstacle & corridor pixels align with 36x24m geometry."""
     c = import_colony_config()
     gmap = parse_map_yaml_and_pgm(
         SRC_ROOT / "colony_description" / "maps" / "map.yaml"
     )
-    for shelf in c.SHELVES:
-        y_c = shelf["y_center"]
-        for sx in (-1.8, 1.0, 3.8):
-            assert gmap.sample_world_pixel(sx, y_c) == 0
+    for obs in c.OBSTACLES:
+        sx = (obs["x_bounds"][0] + obs["x_bounds"][1]) / 2.0
+        sy = (obs["y_bounds"][0] + obs["y_bounds"][1]) / 2.0
+        assert gmap.sample_world_pixel(sx, sy) == 0
 
-    for cy in (2.0, 0.0, -2.0):
-        for cx in (-1.8, 0.0, 2.0, 3.8):
-            assert gmap.sample_world_pixel(cx, cy) >= 250
+    for px, py in ((-15.0, 0.0), (-3.0, 2.5), (3.0, -2.5), (16.0, 0.0)):
+        assert gmap.sample_world_pixel(px, py) >= 250
 
 
 @pytest.mark.tier2
@@ -206,7 +206,7 @@ def test_burger_urdf_sdf_zero_z_drift():
         "wheel_left_link",
         "wheel_right_link",
         "caster_back_link",
-        "base_scan",
+        "camera_link",
     ):
         sdf_z = sdf["links"][link_name]["pose"][2]
         urdf_z = urdf["cumulative_xyz"][f"worker_1/{link_name}"][2]
@@ -238,7 +238,7 @@ def test_burger_model_unknown_worker_fallback():
     urdf = parse_burger_urdf(burger.get_burger_urdf("worker_99"))
     assert sdf["model_name"] == "worker_99"
     assert urdf["robot_name"] == "worker_99"
-    assert "worker_99/base_scan" in urdf["links"]
+    assert "worker_99/camera_link" in urdf["links"]
 
 
 @pytest.mark.tier2
@@ -294,26 +294,18 @@ def test_nav2_footprint_plus_inflation_fits_1_4m_corridor():
 @pytest.mark.tier2
 @pytest.mark.static_contract
 def test_nav2_velocity_and_tolerance_consistency():
-    """T2-C2: DWB velocities, goal tolerances, and AMCL pose are coherent."""
+    """T2-C2: RPP velocities, goal tolerances, and AMCL-free dynamic map config are coherent."""
     c = import_colony_config()
     nav_cfg_dir = SRC_ROOT / "colony_navigation" / "config"
     for wid in c.WORKER_IDS:
         data = parse_nav2_yaml(nav_cfg_dir / f"nav2_params_{wid}.yaml")
+        assert "amcl" not in data
         ctrl = data["controller_server"]["ros__parameters"]
         fp = ctrl["FollowPath"]
         gc = ctrl["general_goal_checker"]
-        if "desired_linear_vel" in fp:
-            assert 0.0 < fp["min_approach_linear_velocity"] <= fp["desired_linear_vel"]
-            assert 0.0 < fp["regulated_linear_scaling_min_speed"] <= fp["desired_linear_vel"]
-        else:
-            assert fp["trans_stopped_velocity"] <= fp["max_vel_x"]
-            assert fp["xy_goal_tolerance"] <= c.ARRIVAL_TOLERANCE
+        assert 0.0 < fp["min_approach_linear_velocity"] <= fp["desired_linear_vel"]
+        assert 0.0 < fp["regulated_linear_scaling_min_speed"] <= fp["desired_linear_vel"]
         assert gc["xy_goal_tolerance"] <= c.ARRIVAL_TOLERANCE
-        amcl_init = data["amcl"]["ros__parameters"]["initial_pose"]
-        sx, sy, syaw = c.ROBOT_START_POSITIONS[wid]
-        assert math.isclose(amcl_init["x"], sx, abs_tol=1e-4)
-        assert math.isclose(amcl_init["y"], sy, abs_tol=1e-4)
-        assert math.isclose(amcl_init["yaw"], syaw, abs_tol=1e-4)
 
 
 @pytest.mark.tier2
@@ -506,19 +498,19 @@ def _make_detector(seed: int = 1):
 @pytest.mark.tier2
 @pytest.mark.static_contract
 def test_box_detector_blocks_los_across_shelf_x_bounds():
-    """T2-D1: BoxDetector blocks detection across solid shelf X in [-2, 4]."""
+    """T2-D1: BoxDetector blocks detection across solid obstacle bounds."""
     det, _ = _make_detector(seed=1)
-    det.known_boxes = {"box_light_1": (1.0, 2.3, 1, 0.0)}
-    assert det.check_nearby_boxes(1.0, 3.7) is None
+    det.known_boxes = {"box_light_1": (-8.0, 8.0, 1, 0.0)}
+    assert det.check_nearby_boxes(-6.0, 8.0) is None
 
 
 @pytest.mark.tier2
 @pytest.mark.static_contract
 def test_box_detector_allows_los_in_east_staging_x_gt_4():
-    """T2-D2: BoxDetector permits cross-corridor LOS in open East staging."""
+    """T2-D2: BoxDetector permits unobstructed LOS in open arena bay."""
     det, _ = _make_detector(seed=1)
-    det.known_boxes = {"box_light_1": (5.5, 2.0, 1, 0.0)}
-    hit = det.check_nearby_boxes(5.5, 3.2)
+    det.known_boxes = {"box_light_1": (7.0, 3.0, 1, 0.0)}
+    hit = det.check_nearby_boxes(7.0, 5.0)
     assert hit is not None
     assert hit[0] == "box_light_1"
 
@@ -530,12 +522,12 @@ def test_box_detector_radius_boundary():
     c = import_colony_config()
     det, _ = _make_detector(seed=1)
     r = c.DETECTION_RADIUS
-    det.known_boxes = {"box_light_1": (0.0, 2.0, 1, 0.0)}
+    det.known_boxes = {"box_light_1": (-3.0, 2.5, 1, 0.0)}
 
-    assert det.check_nearby_boxes(r + 0.01, 2.0) is None
-    hit = det.check_nearby_boxes(r - 0.01, 2.0)
+    assert det.check_nearby_boxes(-3.0 + r + 0.01, 2.5) is None
+    hit = det.check_nearby_boxes(-3.0 + r - 0.01, 2.5)
     assert hit is not None and hit[0] == "box_light_1"
-    assert det.check_nearby_boxes(0.0, 2.0) is None
+    assert det.check_nearby_boxes(-3.0, 2.5) is None
 
 
 @pytest.mark.tier2

@@ -1,11 +1,13 @@
 """
-multi_nav2.launch.py - Master multi-robot Nav2 launch file for Colony-OS fleet.
+multi_nav2.launch.py - Master multi-robot Nav2 launch file for Colony-OS MARVEL camera fleet.
 
-Launches the global map server, TF relay, and robust namespaced Nav2 stacks
-for worker_1, worker_2, and worker_3 with explicit lifecycle delays and shared memory profiles.
+Launches the dynamic Fog-of-War mapper (dark /map + drift-free map->{w}/odom TF),
+multi-robot TF relay, and staggered namespaced Nav2 stacks (no AMCL / no static map_server)
+for worker_1, worker_2, and worker_3.
 """
 
 import os
+
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, SetEnvironmentVariable, TimerAction
@@ -16,44 +18,25 @@ from nav2_common.launch import RewrittenYaml
 
 
 def generate_launch_description():
-    colony_desc_share = get_package_share_directory('colony_description')
     colony_nav_share = get_package_share_directory('colony_navigation')
     colony_bringup_share = get_package_share_directory('colony_bringup')
 
     fastdds_profile = os.path.join(colony_bringup_share, 'config', 'fastdds_shm.xml')
     set_fastdds = SetEnvironmentVariable('FASTRTPS_DEFAULT_PROFILES_FILE', fastdds_profile)
 
-    map_yaml_file = os.path.join(colony_desc_share, 'maps', 'map.yaml')
-
     use_sim_time = LaunchConfiguration('use_sim_time', default='true')
     autostart = LaunchConfiguration('autostart', default='true')
 
-    # 1. Global Map Server for /map
-    map_server_node = Node(
-        package='nav2_map_server',
-        executable='map_server',
-        name='map_server',
+    # 1. Shared Dynamic Fog-of-War Mapper (publishes live /map, /fov_cones, and map->{w}/odom TF)
+    fog_mapper_node = Node(
+        package='colony_navigation',
+        executable='fog_of_war_mapper.py',
+        name='fog_of_war_mapper',
+        parameters=[{'use_sim_time': use_sim_time}],
         output='screen',
-        parameters=[{
-            'use_sim_time': use_sim_time,
-            'yaml_filename': map_yaml_file,
-        }],
     )
 
-    lifecycle_manager_map = Node(
-        package='nav2_lifecycle_manager',
-        executable='lifecycle_manager',
-        name='lifecycle_manager_map',
-        output='screen',
-        parameters=[{
-            'use_sim_time': use_sim_time,
-            'autostart': autostart,
-            'bond_timeout': 4.0,
-            'node_names': ['map_server'],
-        }],
-    )
-
-    # 2. Multi-Robot TF Relay (forwards /worker_k/tf to global /tf for RViz)
+    # 2. Multi-Robot TF Relay (forwards /worker_k/tf and /worker_k/tf_static to global /tf for RViz)
     tf_relay_node = Node(
         package='colony_navigation',
         executable='tf_relay.py',
@@ -62,10 +45,7 @@ def generate_launch_description():
         output='screen',
     )
 
-    # 3. Direct, robust namespaced Nav2 instances for worker_1, worker_2, worker_3
-    # Launch all server groups first (0.0s, 1.5s, 3.0s), then start lifecycle
-    # managers after a settle window (5.0s, 6.5s, 8.0s) so service calls never
-    # collide with sibling Nav2 node spawn / FastDDS discovery bursts.
+    # 3. Staggered namespaced Nav2 instances for worker_1, worker_2, worker_3 (AMCL-free)
     worker_ids = ['worker_1', 'worker_2', 'worker_3']
     all_nav_actions = []
 
@@ -78,7 +58,7 @@ def generate_launch_description():
     for idx, w in enumerate(worker_ids):
         params_file = os.path.join(colony_nav_share, 'config', f'nav2_params_{w}.yaml')
         server_start_time = float(idx * 1.5)
-        lifecycle_start_time = 5.0 + float(idx * 1.5)
+        lifecycle_start_time = 4.5 + float(idx * 1.5)
 
         param_substitutions = {
             'use_sim_time': use_sim_time,
@@ -95,7 +75,6 @@ def generate_launch_description():
         )
 
         lifecycle_nodes = [
-            'amcl',
             'controller_server',
             'smoother_server',
             'planner_server',
@@ -106,15 +85,6 @@ def generate_launch_description():
         ]
 
         server_nodes = [
-            Node(
-                package='nav2_amcl',
-                executable='amcl',
-                name='amcl',
-                namespace=w,
-                output='screen',
-                parameters=[configured_params],
-                remappings=remappings,
-            ),
             Node(
                 package='nav2_controller',
                 executable='controller_server',
@@ -217,7 +187,6 @@ def generate_launch_description():
             default_value='true',
             description='Automatically startup the nav2 stack',
         ),
-        map_server_node,
-        lifecycle_manager_map,
+        fog_mapper_node,
         tf_relay_node,
     ] + all_nav_actions)

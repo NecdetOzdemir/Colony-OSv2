@@ -262,6 +262,15 @@ def parse_burger_sdf(sdf_xml: str) -> Dict[str, Any]:
                 "range_max": float(
                     sensor.findtext("ray/range/max") or 0.0
                 ),
+                "horizontal_fov": float(
+                    sensor.findtext("camera/horizontal_fov") or 0.0
+                ),
+                "image_width": int(
+                    sensor.findtext("camera/image/width") or 0
+                ),
+                "image_height": int(
+                    sensor.findtext("camera/image/height") or 0
+                ),
             })
 
     resolved_poses: Dict[str, Tuple[float, ...]] = {}

@@ -18,6 +18,7 @@ install(
     scripts/box_spawner.py
     scripts/spawn_robots.py
     scripts/generate_map.py
+    scripts/generate_world.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

@@ -1,12 +1,22 @@
-"""TurtleBot3 Burger SDF and URDF model generator for Colony-OS multi-robot fleet.
+"""TurtleBot3 Burger SDF and URDF model generator for Colony-OS MARVEL camera fleet.
 
-Provides customized SDF 1.8 models for Gazebo Fortress (diff-drive, gpu_lidar,
-odometry, joint_states) and matching URDF models for robot_state_publisher.
+Provides customized SDF 1.8 models for Gazebo Fortress equipped with a front-facing
+120-degree constrained-FoV RGB-D camera (matching MARVEL), differential drive,
+odometry, and joint_states, plus matching URDF models for robot_state_publisher.
 """
+
+from colony_config import config as c
 
 
 def get_burger_sdf(worker_id: str) -> str:
-    """Generate self-contained Gazebo Fortress SDF model string with worker namespacing."""
+    """Generate self-contained Gazebo Fortress SDF model string with 120-deg RGB-D camera."""
+    hfov_rad = f'{c.CAMERA_HFOV_RAD:.6f}'
+    img_w = int(c.CAMERA_IMAGE_WIDTH)
+    img_h = int(c.CAMERA_IMAGE_HEIGHT)
+    cam_rate = int(c.CAMERA_UPDATE_RATE_HZ)
+    max_lin = f'{c.ROBOT_MAX_LINEAR_VEL:.2f}'
+    max_ang = f'{c.ROBOT_MAX_ANGULAR_VEL:.2f}'
+
     return f"""<?xml version="1.0" ?>
 <sdf version="1.8">
   <model name="{worker_id}">
@@ -45,8 +55,8 @@ def get_burger_sdf(worker_id: str) -> str:
           </box>
         </geometry>
         <material>
-          <ambient>0.2 0.2 0.2 1.0</ambient>
-          <diffuse>0.3 0.3 0.3 1.0</diffuse>
+          <ambient>0.18 0.20 0.24 1.0</ambient>
+          <diffuse>0.24 0.26 0.30 1.0</diffuse>
         </material>
       </visual>
     </link>
@@ -242,65 +252,68 @@ def get_burger_sdf(worker_id: str) -> str:
       <child>caster_back_link</child>
     </joint>
 
-    <!-- 360° GPU LiDAR (base_scan) -->
-    <link name="base_scan">
-      <pose>-0.032 0 0.172 0 0 0</pose>
+    <!-- 120-Degree Constrained-FoV RGB-D Camera (MARVEL Sensor) -->
+    <link name="camera_link">
+      <pose>0.050 0 0.160 0 0 0</pose>
       <inertial>
-        <mass>0.114</mass>
+        <mass>0.080</mass>
         <inertia>
-          <ixx>0.0001</ixx>
-          <iyy>0.0001</iyy>
-          <izz>0.0001</izz>
+          <ixx>0.00005</ixx>
+          <iyy>0.00005</iyy>
+          <izz>0.00005</izz>
         </inertia>
       </inertial>
-      <collision name="lidar_collision">
+      <collision name="camera_collision">
         <geometry>
-          <cylinder>
-            <radius>0.035</radius>
-            <length>0.040</length>
-          </cylinder>
+          <box>
+            <size>0.030 0.090 0.030</size>
+          </box>
         </geometry>
       </collision>
-      <visual name="lidar_visual">
+      <visual name="camera_visual">
         <geometry>
-          <cylinder>
-            <radius>0.035</radius>
-            <length>0.040</length>
-          </cylinder>
+          <box>
+            <size>0.030 0.090 0.030</size>
+          </box>
         </geometry>
         <material>
-          <ambient>0.8 0.1 0.1 1.0</ambient>
-          <diffuse>0.8 0.1 0.1 1.0</diffuse>
+          <!-- Neutral dark slate so RGB box color detector never sees false positives -->
+          <ambient>0.14 0.17 0.22 1.0</ambient>
+          <diffuse>0.18 0.22 0.28 1.0</diffuse>
         </material>
       </visual>
 
-      <sensor name="gpu_lidar" type="gpu_lidar">
+      <sensor name="rgbd_camera" type="rgbd_camera">
         <pose>0 0 0 0 0 0</pose>
-        <topic>/{worker_id}/scan</topic>
-        <update_rate>10</update_rate>
-        <ray>
-          <scan>
-            <horizontal>
-              <samples>360</samples>
-              <resolution>1</resolution>
-              <min_angle>-3.14159265</min_angle>
-              <max_angle>3.14159265</max_angle>
-            </horizontal>
-          </scan>
-          <range>
-            <min>0.12</min>
-            <max>3.5</max>
-            <resolution>0.015</resolution>
-          </range>
-        </ray>
+        <topic>/{worker_id}/camera</topic>
+        <ignition_frame_id>{worker_id}/camera_optical_frame</ignition_frame_id>
+        <update_rate>{cam_rate}</update_rate>
         <always_on>1</always_on>
-        <visualize>false</visualize>
+        <visualize>true</visualize>
+        <camera>
+          <horizontal_fov>{hfov_rad}</horizontal_fov>
+          <image>
+            <width>{img_w}</width>
+            <height>{img_h}</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.12</near>
+            <far>6.0</far>
+          </clip>
+          <depth_camera>
+            <clip>
+              <near>0.12</near>
+              <far>5.5</far>
+            </clip>
+          </depth_camera>
+        </camera>
       </sensor>
     </link>
 
-    <joint name="base_scan_joint" type="fixed">
+    <joint name="camera_joint" type="fixed">
       <parent>base_link</parent>
-      <child>base_scan</child>
+      <child>camera_link</child>
     </joint>
 
     <!-- Fortress Differential Drive System Plugin -->
@@ -310,14 +323,14 @@ def get_burger_sdf(worker_id: str) -> str:
       <right_joint>wheel_right_joint</right_joint>
       <wheel_separation>0.160</wheel_separation>
       <wheel_radius>0.033</wheel_radius>
-      <max_linear_acceleration>1.0</max_linear_acceleration>
-      <min_linear_acceleration>-1.0</min_linear_acceleration>
-      <max_angular_acceleration>2.0</max_angular_acceleration>
-      <min_angular_acceleration>-2.0</min_angular_acceleration>
-      <max_linear_velocity>0.30</max_linear_velocity>
-      <min_linear_velocity>-0.30</min_linear_velocity>
-      <max_angular_velocity>2.0</max_angular_velocity>
-      <min_angular_velocity>-2.0</min_angular_velocity>
+      <max_linear_acceleration>1.2</max_linear_acceleration>
+      <min_linear_acceleration>-1.2</min_linear_acceleration>
+      <max_angular_acceleration>2.2</max_angular_acceleration>
+      <min_angular_acceleration>-2.2</min_angular_acceleration>
+      <max_linear_velocity>{max_lin}</max_linear_velocity>
+      <min_linear_velocity>-{max_lin}</min_linear_velocity>
+      <max_angular_velocity>{max_ang}</max_angular_velocity>
+      <min_angular_velocity>-{max_ang}</min_angular_velocity>
       <topic>/{worker_id}/cmd_vel</topic>
       <odom_topic>/{worker_id}/odom</odom_topic>
       <tf_topic>/{worker_id}/tf</tf_topic>
@@ -340,7 +353,7 @@ def get_burger_sdf(worker_id: str) -> str:
 
 
 def get_burger_urdf(worker_id: str) -> str:
-    """Generate URDF XML string for robot_state_publisher with matching TF frames and distinct robot colors."""
+    """Generate URDF XML string for robot_state_publisher with RGB-D camera TF frames."""
     color_map = {
         'worker_1': ('0.0 0.9 0.2 1.0', 'worker1_green'),
         'worker_2': ('1.0 0.85 0.0 1.0', 'worker2_yellow'),
@@ -417,30 +430,40 @@ def get_burger_urdf(worker_id: str) -> str:
     <origin xyz="-0.081 0 -0.005" rpy="0 0 0"/>
   </joint>
 
-  <link name="{worker_id}/base_scan">
+  <!-- 120-degree RGB-D camera bar (Z = 0.010 + 0.150 = 0.160 matching SDF) -->
+  <link name="{worker_id}/camera_link">
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <cylinder radius="0.035" length="0.040"/>
+        <box size="0.030 0.090 0.030"/>
       </geometry>
-      <material name="lidar_red">
-        <color rgba="0.9 0.1 0.1 1.0"/>
+      <material name="camera_slate">
+        <color rgba="0.18 0.22 0.28 1.0"/>
       </material>
     </visual>
   </link>
 
-  <joint name="base_scan_joint" type="fixed">
+  <joint name="camera_joint" type="fixed">
     <parent link="{worker_id}/base_link"/>
-    <child link="{worker_id}/base_scan"/>
-    <origin xyz="-0.032 0 0.162" rpy="0 0 0"/>
+    <child link="{worker_id}/camera_link"/>
+    <origin xyz="0.050 0 0.150" rpy="0 0 0"/>
   </joint>
 
-  <!-- Gazebo Fortress sensor frame link -->
-  <link name="{worker_id}/base_scan/gpu_lidar"/>
+  <!-- Optical frame (Z forward, X right, Y down) -->
+  <link name="{worker_id}/camera_optical_frame"/>
 
-  <joint name="base_scan_sensor_joint" type="fixed">
-    <parent link="{worker_id}/base_scan"/>
-    <child link="{worker_id}/base_scan/gpu_lidar"/>
+  <joint name="camera_optical_joint" type="fixed">
+    <parent link="{worker_id}/camera_link"/>
+    <child link="{worker_id}/camera_optical_frame"/>
+    <origin xyz="0 0 0" rpy="-1.57079632679 0 -1.57079632679"/>
+  </joint>
+
+  <!-- Gazebo Fortress default sensor frame fallback -->
+  <link name="{worker_id}/camera_link/rgbd_camera"/>
+
+  <joint name="camera_sensor_joint" type="fixed">
+    <parent link="{worker_id}/camera_link"/>
+    <child link="{worker_id}/camera_link/rgbd_camera"/>
     <origin xyz="0 0 0" rpy="0 0 0"/>
   </joint>
 

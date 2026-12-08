@@ -62,13 +62,10 @@ def generate_warehouse_map(output_dir: str) -> Tuple[str, str]:
         for c_idx in range(width - wall_px, width):
             grid[r][c_idx] = 0
 
-    # 2. Draw 4 shelves using half-open intervals for exact 120x12 px (6.0x0.6m)
+    # 2. Draw interior obstacles / room dividers using exact x_bounds and y_bounds
     for shelf in c.SHELVES:
         sx_min, sx_max = shelf['x_bounds']
-        sy_center = shelf['y_center']
-        sy_thick = shelf['thickness']
-        sy_min = sy_center - sy_thick / 2.0
-        sy_max = sy_center + sy_thick / 2.0
+        sy_min, sy_max = shelf['y_bounds']
 
         col_start, row_end = world_to_grid_edge(sx_min, sy_min)
         col_end, row_start = world_to_grid_edge(sx_max, sy_max)

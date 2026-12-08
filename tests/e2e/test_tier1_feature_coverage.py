@@ -193,11 +193,14 @@ def test_deterministic_box_positions_seed_1():
     assert set(p1.keys()) == expected_ids
 
     coords = [(x, y, btype) for x, y, btype in p1.values()]
+    bx_min, bx_max = c.BOX_SPAWN_X_BOUNDS
+    by_min, by_max = c.BOX_SPAWN_Y_BOUNDS
     for x, y, btype in coords:
-        assert -1.5 <= x <= 6.5
+        assert bx_min <= x <= bx_max
+        assert by_min <= y <= by_max
         half = c.BOX_SPECS[btype]["size"] / 2.0
-        assert not c.is_point_inside_shelf(x, y, margin=half + 0.14)
-        assert not c.is_point_outside_warehouse(x, y, margin=half + 0.29)
+        assert not c.is_point_inside_shelf(x, y, margin=half + 0.44)
+        assert not c.is_point_outside_warehouse(x, y, margin=half + 0.54)
 
     for i in range(len(coords)):
         for j in range(i + 1, len(coords)):
@@ -248,7 +251,8 @@ def test_k5_safe_gather_and_delivery_offsets():
 @pytest.mark.tier1
 @pytest.mark.static_contract
 def test_warehouse_sdf_geometry_and_plugins():
-    """T1-B1: warehouse.sdf defines 15x10 world, 4 shelves, plugins."""
+    """T1-B1: warehouse.sdf defines 28x20 MARVEL arena, 8 obstacles, plugins."""
+    c = import_colony_config()
     sdf_path = SRC_ROOT / "colony_description" / "worlds" / "warehouse.sdf"
     world = parse_warehouse_sdf(sdf_path)
     assert world["world_name"] == "warehouse"
@@ -271,24 +275,28 @@ def test_warehouse_sdf_geometry_and_plugins():
 
     models = world["models"]
     floor_vis = models["ground_plane"]["links"]["link"]["visuals"][0]
-    assert floor_vis["box_size"][:2] == (15.0, 10.0)
+    assert floor_vis["box_size"][:2] == (c.WAREHOUSE_WIDTH, c.WAREHOUSE_HEIGHT)
 
     dz = models["delivery_zone"]
-    assert dz["pose"][:2] == (-6.0, 0.0)
+    assert dz["pose"][:2] == c.DELIVERY_ZONE_CENTER
     dz_link = dz["links"]["link"]
     assert dz_link["collisions"] == []
-    assert dz_link["visuals"][0]["box_size"][:2] == (1.5, 1.5)
+    assert dz_link["visuals"][0]["box_size"][:2] == c.DELIVERY_ZONE_SIZE
 
-    for idx, y_c in enumerate((3.0, 1.0, -1.0, -3.0), start=1):
-        shelf = models[f"shelf_{idx}"]
-        assert shelf["pose"][:2] == (1.0, y_c)
-        col = shelf["links"]["link"]["collisions"][0]
-        assert col["box_size"] == (6.0, 0.6, 1.5)
+    for obs in c.OBSTACLES:
+        m = models[obs["id"]]
+        ox_min, ox_max = obs["x_bounds"]
+        oy_min, oy_max = obs["y_bounds"]
+        assert math.isclose(m["pose"][0], (ox_min + ox_max) / 2.0, abs_tol=1e-3)
+        assert math.isclose(m["pose"][1], (oy_min + oy_max) / 2.0, abs_tol=1e-3)
+        col = m["links"]["link"]["collisions"][0]
+        assert math.isclose(col["box_size"][0], ox_max - ox_min, abs_tol=1e-3)
+        assert math.isclose(col["box_size"][1], oy_max - oy_min, abs_tol=1e-3)
 
     walls = models["outer_walls"]
     assert walls["static"] is True
     wall_cols = {
-        c["name"]: c for c in walls["links"]["link"]["collisions"]
+        col["name"]: col for col in walls["links"]["link"]["collisions"]
     }
     assert set(wall_cols.keys()) == {
         "north_wall_col",
@@ -296,22 +304,10 @@ def test_warehouse_sdf_geometry_and_plugins():
         "east_wall_col",
         "west_wall_col",
     }
-    assert math.isclose(
-        wall_cols["north_wall_col"]["pose"][1], 5.1, abs_tol=1e-4
-    )
-    assert math.isclose(
-        wall_cols["south_wall_col"]["pose"][1], -5.1, abs_tol=1e-4
-    )
-    assert math.isclose(
-        wall_cols["east_wall_col"]["pose"][0], 7.6, abs_tol=1e-4
-    )
-    assert math.isclose(
-        wall_cols["west_wall_col"]["pose"][0], -7.6, abs_tol=1e-4
-    )
-    assert wall_cols["north_wall_col"]["box_size"][1] == 0.2
-    assert wall_cols["south_wall_col"]["box_size"][1] == 0.2
-    assert wall_cols["east_wall_col"]["box_size"][0] == 0.2
-    assert wall_cols["west_wall_col"]["box_size"][0] == 0.2
+    assert math.isclose(wall_cols["north_wall_col"]["pose"][1], 12.1, abs_tol=1e-4)
+    assert math.isclose(wall_cols["south_wall_col"]["pose"][1], -12.1, abs_tol=1e-4)
+    assert math.isclose(wall_cols["east_wall_col"]["pose"][0], 18.1, abs_tol=1e-4)
+    assert math.isclose(wall_cols["west_wall_col"]["pose"][0], -18.1, abs_tol=1e-4)
 
 
 @pytest.mark.tier1
@@ -343,7 +339,8 @@ def test_box_sdf_models_match_spec():
 @pytest.mark.tier1
 @pytest.mark.static_contract
 def test_burger_sdf_and_urdf_valid():
-    """T1-B3: Burger SDF and URDF generate valid namespaced XML & sensors."""
+    """T1-B3: Burger SDF and URDF generate valid namespaced XML & 120-deg RGB-D camera."""
+    c = import_colony_config()
     ensure_src_python_paths()
     burger = importlib.import_module("burger_model")
     sdf_xml = burger.get_burger_sdf("worker_1")
@@ -354,11 +351,11 @@ def test_burger_sdf_and_urdf_valid():
     assert sdf["model_name"] == "worker_1"
     assert urdf["robot_name"] == "worker_1"
 
-    lidar = next(s for s in sdf["sensors"] if s["type"] == "gpu_lidar")
-    assert lidar["topic"] == "/worker_1/scan"
-    assert lidar["samples"] == 360
-    assert math.isclose(lidar["range_min"], 0.12, abs_tol=1e-4)
-    assert math.isclose(lidar["range_max"], 3.5, abs_tol=1e-4)
+    cam = next(s for s in sdf["sensors"] if s["type"] == "rgbd_camera")
+    assert cam["topic"] == "/worker_1/camera"
+    assert math.isclose(cam["horizontal_fov"], c.CAMERA_HFOV_RAD, abs_tol=1e-3)
+    assert cam["image_width"] == c.CAMERA_IMAGE_WIDTH
+    assert cam["image_height"] == c.CAMERA_IMAGE_HEIGHT
 
     diff = sdf["plugins"]["ignition::gazebo::systems::DiffDrive"]
     assert math.isclose(float(diff["wheel_separation"]), 0.160, abs_tol=1e-4)
@@ -372,28 +369,25 @@ def test_burger_sdf_and_urdf_valid():
 
     assert "worker_1/base_footprint" in urdf["links"]
     assert "worker_1/base_link" in urdf["links"]
-    assert "worker_1/base_scan" in urdf["links"]
+    assert "worker_1/camera_link" in urdf["links"]
+    assert "worker_1/camera_optical_frame" in urdf["links"]
 
 
 @pytest.mark.tier1
 @pytest.mark.static_contract
 def test_static_map_pgm_yaml_matches_warehouse():
-    """T1-B4: map.yaml + map.pgm align shelves & corridors in world coords."""
+    """T1-B4: Reference map.yaml + map.pgm align obstacles & Home Base in world coords."""
     c = import_colony_config()
     map_yaml = SRC_ROOT / "colony_description" / "maps" / "map.yaml"
     gmap = parse_map_yaml_and_pgm(map_yaml)
     assert math.isclose(gmap.resolution, 0.05, abs_tol=1e-6)
-    assert gmap.origin_x <= -7.5 + 1e-6
-    assert gmap.origin_y <= -5.0 + 1e-6
+    assert gmap.origin_x <= c.WAREHOUSE_X_BOUNDS[0] + 1e-6
+    assert gmap.origin_y <= c.WAREHOUSE_Y_BOUNDS[0] + 1e-6
 
-    for shelf in c.SHELVES:
-        sx = (shelf["x_bounds"][0] + shelf["x_bounds"][1]) / 2.0
-        sy = shelf["y_center"]
+    for obs in c.OBSTACLES:
+        sx = (obs["x_bounds"][0] + obs["x_bounds"][1]) / 2.0
+        sy = (obs["y_bounds"][0] + obs["y_bounds"][1]) / 2.0
         assert gmap.sample_world_pixel(sx, sy) == 0
-
-    for cy in c.CORRIDORS_Y:
-        for cx in (-4.0, 0.0, 5.5):
-            assert gmap.sample_world_pixel(cx, cy) >= 250
 
     gx, gy = c.DELIVERY_GOAL
     assert gmap.sample_world_pixel(gx, gy) >= 250
@@ -500,14 +494,7 @@ def test_nav2_params_all_workers_valid_and_synced():
         assert yaml_path.exists()
         data = parse_nav2_yaml(yaml_path)
 
-        amcl = data["amcl"]["ros__parameters"]
-        assert amcl["base_frame_id"] == f"{wid}/base_footprint"
-        assert amcl["odom_frame_id"] == f"{wid}/odom"
-        exp_x, exp_y, exp_yaw = c.ROBOT_START_POSITIONS[wid]
-        init_pose = amcl["initial_pose"]
-        assert math.isclose(init_pose["x"], exp_x, abs_tol=1e-4)
-        assert math.isclose(init_pose["y"], exp_y, abs_tol=1e-4)
-        assert math.isclose(init_pose["yaw"], exp_yaw, abs_tol=1e-4)
+        assert "amcl" not in data
 
         bt = data["bt_navigator"]["ros__parameters"]
         assert bt["robot_base_frame"] == f"{wid}/base_link"
@@ -516,12 +503,13 @@ def test_nav2_params_all_workers_valid_and_synced():
         fp = ctrl["FollowPath"]
         gc = ctrl["general_goal_checker"]
         assert gc["xy_goal_tolerance"] <= c.ARRIVAL_TOLERANCE
-        if "desired_linear_vel" in fp:
-            assert 0.0 < fp["min_approach_linear_velocity"] <= fp["desired_linear_vel"]
-        else:
-            assert fp["xy_goal_tolerance"] <= c.ARRIVAL_TOLERANCE
-            assert fp["trans_stopped_velocity"] <= fp["max_vel_x"]
+        assert 0.0 < fp["min_approach_linear_velocity"] <= fp["desired_linear_vel"]
 
+        gmap = data["global_costmap"]["global_costmap"]["ros__parameters"]
+        assert gmap["static_layer"]["subscribe_to_updates"] is True
+        assert gmap["obstacle_layer"]["depth_scan"]["topic"] == f"/{wid}/depth_scan"
+
+        exp_x, exp_y, exp_yaw = c.ROBOT_START_POSITIONS[wid]
         gen_text = gen.get_nav2_yaml_content(wid, exp_x, exp_y, exp_yaw)
         gen_data = __import__("yaml").safe_load(gen_text)
         assert data == gen_data

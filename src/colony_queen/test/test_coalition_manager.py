@@ -8,7 +8,7 @@ from colony_queen.coalition_manager import CoalitionManager
 
 def test_box1_single_robot_dispatch():
     """Box-1 (Light) requires 1 robot. Finder should be dispatched immediately."""
-    cm = CoalitionManager()
+    cm = CoalitionManager(algorithm_mode=c.AlgorithmMode.FCFS)
     task = cm.on_box_discovered(
         box_id='box_light_1',
         box_type=1,
@@ -27,7 +27,7 @@ def test_box1_single_robot_dispatch():
 
 def test_box2_two_robot_dispatch():
     """Box-2 (Medium) requires 2 robots. Finder + first free worker should be dispatched."""
-    cm = CoalitionManager()
+    cm = CoalitionManager(algorithm_mode=c.AlgorithmMode.FCFS)
     task = cm.on_box_discovered(
         box_id='box_medium_1',
         box_type=2,
@@ -45,7 +45,7 @@ def test_box2_two_robot_dispatch():
 
 def test_box3_three_robot_dispatch():
     """Box-3 (Heavy) requires 3 robots. All 3 workers should be recruited."""
-    cm = CoalitionManager()
+    cm = CoalitionManager(algorithm_mode=c.AlgorithmMode.FCFS)
     task = cm.on_box_discovered(
         box_id='box_heavy_1',
         box_type=3,
@@ -62,7 +62,7 @@ def test_box3_three_robot_dispatch():
 
 def test_phase_transition_gather_to_deliver_and_complete():
     """Test full cycle: GATHER -> DELIVER -> COMPLETE."""
-    cm = CoalitionManager()
+    cm = CoalitionManager(algorithm_mode=c.AlgorithmMode.FCFS)
     task = cm.on_box_discovered(
         box_id='box_light_2',
         box_type=1,
@@ -104,7 +104,7 @@ def test_k2_deadlock_resolution():
     All 3 are WAITING beside their boxes -> 0 free workers -> deadlock.
     Queen must resolve deadlock by recruiting a waiting worker for the oldest discovery.
     """
-    cm = CoalitionManager()
+    cm = CoalitionManager(algorithm_mode=c.AlgorithmMode.FCFS)
 
     # Worker 1 discovers Box-2A -> finder is WAITING, but worker_2 and worker_3 are EXPLORING
     # So to force deadlock, let's set workers to WAITING first
@@ -171,7 +171,7 @@ def test_k5_safe_target_offsets():
 
 def test_active_coalition_workers_cannot_be_reallocated():
     """Workers engaged in an active coalition must NEVER be reassigned to another box."""
-    cm = CoalitionManager()
+    cm = CoalitionManager(algorithm_mode=c.AlgorithmMode.FCFS)
     # 1. worker_1 finds box_medium_1 -> worker_1 + worker_2 form coalition
     task1 = cm.on_box_discovered('box_med_1', 2, 1.0, 0.0, 'worker_1', 10.0)
     assert task1 is not None
@@ -189,7 +189,7 @@ def test_active_coalition_workers_cannot_be_reallocated():
 
 def test_two_robot_box_requires_both_robots_at_target():
     """A 2-robot box can NEVER transition to DELIVER or COMPLETE if only one robot arrives."""
-    cm = CoalitionManager()
+    cm = CoalitionManager(algorithm_mode=c.AlgorithmMode.FCFS)
     task = cm.on_box_discovered('box_med_1', 2, 1.0, 0.0, 'worker_1', 10.0)
     assert task is not None
     task_id = task['task_id']
@@ -218,27 +218,99 @@ def test_two_robot_box_requires_both_robots_at_target():
 
 
 def test_three_robot_gather_allows_nav2_goal_tolerance_span():
-    """3-robot GATHER span (nominal 1.35m + Nav2 xy_goal_tolerance) must transition to DELIVER."""
-    cm = CoalitionManager()
+    """3-robot GATHER span transitions to DELIVER and unanimously orders front-to-back toward Home Base."""
+    cm = CoalitionManager(algorithm_mode=c.AlgorithmMode.FCFS)
     for w, x in (('worker_1', 3.5), ('worker_2', 4.0), ('worker_3', 1.0)):
-        cm.on_worker_status_update(w, c.WorkerState.EXPLORING, x, -4.14, 1.0)
-    task = cm.on_box_discovered('box_heavy_1', 3, 2.0, -4.14, 'worker_3', 10.0)
+        cm.on_worker_status_update(w, c.WorkerState.EXPLORING, x, -3.0, 1.0)
+    task = cm.on_box_discovered('box_heavy_1', 3, 2.5, -3.0, 'worker_3', 10.0)
     assert task is not None
-    # Simulate all 3 workers arriving within Nav2 +/-0.12m of (-0.45, +0.45, +0.90) -> 1.55m outer span
     targets = dict(zip(task['assigned_workers'], task['targets']))
-    xs_by_order = sorted(targets.items(), key=lambda kv: kv[1][0])
-    west_w, (wx, wy) = xs_by_order[0]
-    mid_w, (mx, my) = xs_by_order[1]
-    east_w, (ex, ey) = xs_by_order[2]
-    cm.on_worker_status_update(west_w, c.WorkerState.IDLE, wx - 0.10, wy, 26.0)
-    cm.on_worker_status_update(mid_w, c.WorkerState.IDLE, mx, my, 26.0)
-    events = cm.on_worker_status_update(east_w, c.WorkerState.IDLE, ex + 0.10, ey, 26.0)
+    for w, (tx, ty) in targets.items():
+        cm.on_worker_status_update(w, c.WorkerState.IDLE, tx, ty, 26.0)
+    assert any(tc['phase'] == c.TaskPhase.DELIVER for tc in cm.active_coalitions.values())
+    tc = next(iter(cm.active_coalitions.values()))
+    # Closest worker to Home Base (-11.0, 0.0) is unanimously Leader (index 0)
+    gx, gy = c.DELIVERY_GOAL
+    dists = [
+        ((cm.worker_poses[w][0] - gx) ** 2 + (cm.worker_poses[w][1] - gy) ** 2)
+        for w in tc['assigned_workers']
+    ]
+    assert dists == sorted(dists)
+    # Approaching from South (Y=-3.0), Leader takes north slot (+0.55) to avoid crossover
+    assert tc['targets'][0][1] > 0.0
+    assert tc['targets'][1][1] < 0.0
+
+
+def test_spatial_deduplication_ignores_duplicate_visual_discovery():
+    """Two visual camera reports within 0.85m of each other only create a single task."""
+    cm = CoalitionManager(algorithm_mode=c.AlgorithmMode.FCFS)
+    t1 = cm.on_box_discovered('vis_worker_1_001', 1, 3.0, 2.5, 'worker_1', 10.0)
+    t2 = cm.on_box_discovered('vis_worker_2_001', 1, 3.25, 2.60, 'worker_2', 10.2)
+    assert t1 is not None
+    assert t2 is None
+    assert len(cm.active_coalitions) == 1
+
+
+def test_gather_opposite_side_arrivals_and_progressive_relaxation():
+    """Opposite-side GATHER arrivals (1.44m apart) and >20s pushed-back teammates transition cleanly."""
+    cm = CoalitionManager(algorithm_mode=c.AlgorithmMode.FCFS)
+    cm.on_worker_status_update('worker_1', c.WorkerState.EXPLORING, 1.0, 2.5, 1.0)
+    cm.on_worker_status_update('worker_2', c.WorkerState.EXPLORING, 3.0, 2.5, 1.0)
+    task = cm.on_box_discovered('box_med_opp', 2, 2.0, 2.5, 'worker_1', 10.0)
+    assert task is not None
+    tid = task['task_id']
+
+    # Robots stop at Nav2 tolerance outer edges on opposite sides (1.44m apart > old 1.05m bug)
+    cm.on_worker_status_update('worker_1', c.WorkerState.BUSY, 2.0 - 0.72, 2.5, 12.0)
+    events = cm.on_worker_status_update('worker_2', c.WorkerState.BUSY, 2.0 + 0.72, 2.5, 12.0)
     assert len(events) == 1
     assert events[0]['phase'] == c.TaskPhase.DELIVER
-    # Frontmost (westernmost) robot must unanimously be Leader (index 0)
-    assert events[0]['assigned_workers'][0] == west_w
-    assert events[0]['assigned_workers'][1] == mid_w
-    assert events[0]['assigned_workers'][2] == east_w
-    # Approaching from South (Y=-4.14), Leader takes north slot (+0.45) to avoid crossover
-    assert events[0]['targets'][0][1] > 0.0
-    assert events[0]['targets'][1][1] < 0.0
+    assert cm.active_coalitions[tid]['phase'] == c.TaskPhase.DELIVER
+
+    # Progressive >20s relaxation when pushed back to 1.05m from box (vs far robot still blocked)
+    cm2 = CoalitionManager(algorithm_mode=c.AlgorithmMode.FCFS)
+    cm2.on_worker_status_update('worker_1', c.WorkerState.EXPLORING, 1.0, 2.5, 1.0)
+    cm2.on_worker_status_update('worker_2', c.WorkerState.EXPLORING, 3.0, 2.5, 1.0)
+    task2 = cm2.on_box_discovered('box_med_push', 2, 2.0, 2.5, 'worker_1', 10.0)
+    tid2 = task2['task_id']
+    cm2.on_worker_status_update('worker_1', c.WorkerState.BUSY, 2.0, 2.5 - 1.05, 15.0)
+    ev_early = cm2.on_worker_status_update('worker_2', c.WorkerState.BUSY, 2.0 + 0.55, 2.5, 15.0)
+    assert ev_early == []
+    assert cm2.active_coalitions[tid2]['phase'] == c.TaskPhase.GATHER
+    # Distant robot (3.0m away) still stays in GATHER even after 20s
+    ev_far = cm2.on_worker_status_update('worker_1', c.WorkerState.BUSY, 2.0 - 2.9, 2.5, 31.0)
+    assert ev_far == []
+    # Pushed-back robot at 1.05m cleanly transitions once elapsed > 20s
+    ev_late = cm2.on_worker_status_update('worker_1', c.WorkerState.BUSY, 2.0, 2.5 - 1.05, 31.0)
+    assert len(ev_late) == 1
+    assert ev_late[0]['phase'] == c.TaskPhase.DELIVER
+
+
+def test_duplicate_box3_waiting_with_one_exploring_resolves_immediately():
+    """Two WAITING spotters on Box-3 + 1 EXPLORING peer immediately open auction instead of freezing."""
+    # Case A: worker_2 already WAITING when worker_1 spots Box-3 -> resolve_deadlock opens auction immediately
+    cm = CoalitionManager(algorithm_mode=c.AlgorithmMode.AUCTION)
+    cm.on_worker_status_update('worker_2', c.WorkerState.WAITING, 2.0, 2.5, 5.0)
+    ev1 = cm.on_box_discovered('vis_worker_1_001', 3, 2.0, 2.5, 'worker_1', 10.0)
+    assert ev1 is not None
+    assert ev1['action'] == 'BID_REQUEST'
+    assert set(ev1['eligible_workers']) == {'worker_2', 'worker_3'}
+
+    # Case B: worker_2 reports duplicate Box-3 within 0.85m while queued -> opens auction immediately
+    cm2 = CoalitionManager(algorithm_mode=c.AlgorithmMode.AUCTION)
+    cm2.worker_states['worker_1'] = c.WorkerState.WAITING
+    cm2.pending_boxes['vis_worker_1_001'] = {
+        'box_id': 'vis_worker_1_001',
+        'box_type': 3,
+        'x': 2.0,
+        'y': 2.5,
+        'discovered_by': 'worker_1',
+        'discovery_time': 9.0,
+        'required_robots': 3,
+    }
+    cm2.priority_queue.append('vis_worker_1_001')
+    ev2 = cm2.on_box_discovered('vis_worker_2_001', 3, 2.15, 2.55, 'worker_2', 10.2)
+    assert ev2 is not None
+    assert ev2['action'] == 'BID_REQUEST'
+    assert ev2['box_id'] == 'vis_worker_1_001'
+    assert set(ev2['eligible_workers']) == {'worker_2', 'worker_3'}

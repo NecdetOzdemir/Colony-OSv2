@@ -1,19 +1,26 @@
-"""Unit tests for Colony-OS worker detection, LOS, path computation, and timer cleanup."""
+"""Unit tests for Colony-OS worker path computation, convoy trail, and pacing."""
 
 import math
 from pathlib import Path
 import sys
 from types import SimpleNamespace
 
+from action_msgs.msg import GoalStatus
+from std_msgs.msg import Bool
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
-E2E_HELPERS_PARENT = str(REPO_ROOT)
-if E2E_HELPERS_PARENT not in sys.path:
-    sys.path.insert(0, E2E_HELPERS_PARENT)
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from colony_config import config as c  # noqa: E402
-from colony_worker.box_detector import BoxDetector, _is_blocked_by_shelf  # noqa: E402
-from colony_worker.explorer import pick_least_visited_waypoint  # noqa: E402
+from colony_worker.convoy_controller import (  # noqa: E402
+    LeaderTrail,
+    compute_follower_cmd,
+    compute_leader_speed_limit,
+    compute_non_peer_lidar_clearance,
+)
 from colony_worker.worker_node import (  # noqa: E402
+    WorkerNode,
     compute_path_length,
     delivery_progress_remaining,
     evaluate_convoy_pacing,
@@ -21,56 +28,7 @@ from colony_worker.worker_node import (  # noqa: E402
 from tests.e2e.helpers.fake_ros_node import FakeRosNode  # noqa: E402
 
 
-def test_box_detector_honors_seed_and_param():
-    """BoxDetector resolves active seed cleanly from explicit arg or ROS param."""
-    det1 = BoxDetector(FakeRosNode(params={'random_seed': 1}), 'worker_1')
-    det2 = BoxDetector(FakeRosNode(params={'random_seed': 2}), 'worker_1')
-
-    xy1 = {k: (round(v[0], 3), round(v[1], 3), v[2]) for k, v in det1.known_boxes.items()}
-    xy2 = {k: (round(v[0], 3), round(v[1], 3), v[2]) for k, v in det2.known_boxes.items()}
-
-    assert xy1 == c.get_ground_truth_box_positions(seed=1)
-    assert xy2 == c.get_ground_truth_box_positions(seed=2)
-    assert xy1 != xy2
-
-
-def test_box_detector_shelf_los_vs_open_staging():
-    """LOS is blocked across shelves in X=[-2,4] and allowed in East/West open staging."""
-    assert _is_blocked_by_shelf(1.0, 3.7, 1.0, 2.3) is True
-    assert _is_blocked_by_shelf(5.5, 3.2, 5.5, 2.0) is False
-    assert _is_blocked_by_shelf(-3.5, 3.2, -3.5, 2.0) is False
-
-    det = BoxDetector(FakeRosNode(params={'random_seed': 1}), 'worker_1', seed=1)
-    det.known_boxes = {'box_light_1': (1.0, 2.3, 1, 0.0)}
-    assert det.check_nearby_boxes(1.0, 3.7) is None
-
-    det.known_boxes = {'box_light_1': (5.5, 2.0, 1, 0.0)}
-    hit = det.check_nearby_boxes(5.5, 3.2)
-    assert hit is not None and hit[0] == 'box_light_1'
-
-
-def test_box_detector_radius_and_unmark_semantics():
-    """Detection respects radius boundary and unmark_box_discovered preserves completed boxes."""
-    det = BoxDetector(FakeRosNode(), 'worker_1', seed=1)
-    det.known_boxes = {
-        'box_light_1': (0.0, 2.0, 1, 0.0),
-        'box_light_2': (5.5, 0.0, 1, 0.0),
-    }
-
-    assert det.check_nearby_boxes(c.DETECTION_RADIUS + 0.01, 2.0) is None
-    assert det.check_nearby_boxes(c.DETECTION_RADIUS - 0.01, 2.0) is not None
-    assert 'box_light_1' in det.discovered_boxes
-
-    det.unmark_box_discovered('box_light_1')
-    assert 'box_light_1' not in det.discovered_boxes
-
-    det.mark_box_completed('box_light_2')
-    det.unmark_box_discovered('box_light_2')
-    assert 'box_light_2' in det.discovered_boxes
-
-
 def test_compute_path_length_cases():
-    """Path helper handles empty, singleton, and multi-point paths accurately."""
     def _p(x, y):
         return SimpleNamespace(pose=SimpleNamespace(position=SimpleNamespace(x=x, y=y)))
 
@@ -83,121 +41,35 @@ def test_compute_path_length_cases():
     )
 
 
-def test_delivery_progress_remaining_monotonic_and_continuous():
-    """Corridor progress ignores lateral Y jitter and joins Euclidean distance smoothly."""
+def test_delivery_progress_remaining_and_convoy_pacing():
     gx, gy = c.DELIVERY_GOAL
-    rem_front = delivery_progress_remaining(1.0, 4.2, gx, gy, corridor_y=4.0)
-    rem_back = delivery_progress_remaining(1.5, 3.6, gx, gy, corridor_y=4.0)
+    rem_front = delivery_progress_remaining(-3.0, 2.0, gx, gy)
+    rem_back = delivery_progress_remaining(2.0, 2.0, gx, gy)
     assert rem_back > rem_front
 
-    rem_at_exit = delivery_progress_remaining(-2.15, 4.0, gx, gy, corridor_y=4.0)
-    rem_open = delivery_progress_remaining(-2.16, 4.0, gx, gy, corridor_y=4.0)
-    assert abs(rem_at_exit - rem_open) < 0.02
-
-
-def test_evaluate_convoy_pacing_never_deadlocks_three_robots():
-    """Rearmost robot never holds; timeout triggers cooldown and delivery zone releases."""
     poses = {
-        'worker_1': (1.0, 4.0),   # Front
-        'worker_2': (1.8, 4.0),   # Middle (0.8m behind front)
-        'worker_3': (2.6, 4.0),   # Rearmost (1.6m behind front, 0.8m behind middle)
+        'worker_1': (-2.0, 2.0),
+        'worker_2': (-1.2, 2.0),
+        'worker_3': (-0.4, 2.0),
     }
     coalition = ['worker_1', 'worker_2', 'worker_3']
-
-    act_1, sep_1 = evaluate_convoy_pacing(
-        'worker_1', coalition, poses, c.DELIVERY_GOAL, 4.0, False, 0.0, False
-    )
-    act_2, _ = evaluate_convoy_pacing(
-        'worker_2', coalition, poses, c.DELIVERY_GOAL, 4.0, False, 0.0, False
-    )
-    act_3, _ = evaluate_convoy_pacing(
-        'worker_3', coalition, poses, c.DELIVERY_GOAL, 4.0, False, 0.0, False
-    )
+    act_1, sep_1 = evaluate_convoy_pacing('worker_1', coalition, poses, c.DELIVERY_GOAL, 0.0, False, 0.0, False)
+    act_3, _ = evaluate_convoy_pacing('worker_3', coalition, poses, c.DELIVERY_GOAL, 0.0, False, 0.0, False)
     assert act_1 == 'HOLD' and math.isclose(sep_1, 1.6, rel_tol=1e-5)
-    assert act_2 == 'HOLD'
-    assert act_3 == 'NONE'  # Rearmost always advances!
-
-    # Timeout resumes and in_cooldown blocks immediate re-hold
-    act_to, _ = evaluate_convoy_pacing(
-        'worker_1', coalition, poses, c.DELIVERY_GOAL, 4.0, True, 2.0, False
-    )
-    assert act_to == 'RESUME_TIMEOUT'
-    act_cd, _ = evaluate_convoy_pacing(
-        'worker_1', coalition, poses, c.DELIVERY_GOAL, 4.0, False, 0.0, True
-    )
-    assert act_cd == 'NONE'
-
-    # Modest 0.70m separation does not trigger unnecessary hold
-    close_poses = {
-        'worker_1': (1.0, 4.0),
-        'worker_2': (1.70, 4.0),
-    }
-    act_close, _ = evaluate_convoy_pacing(
-        'worker_1', ['worker_1', 'worker_2'], close_poses, c.DELIVERY_GOAL, 4.0, False, 0.0, False
-    )
-    assert act_close == 'NONE'
+    assert act_3 == 'NONE'
 
     # Inside delivery zone always releases hold
     zone_poses = {
-        'worker_1': (-5.0, -0.5),
-        'worker_2': (-5.0, 0.5),
-        'worker_3': (-4.2, 0.0),
+        'worker_1': (gx, gy - 0.5),
+        'worker_2': (gx, gy + 0.5),
+        'worker_3': (gx + 0.5, gy),
     }
-    act_zone, _ = evaluate_convoy_pacing(
-        'worker_1', coalition, zone_poses, c.DELIVERY_GOAL, 4.0, True, 0.2, False
-    )
+    act_zone, _ = evaluate_convoy_pacing('worker_1', coalition, zone_poses, c.DELIVERY_GOAL, 0.0, True, 0.2, False)
     assert act_zone == 'RESUME'
 
-    # Corridor robot never holds for a peer that already cleared further west despite lateral swing
-    exit_poses = {
-        'worker_1': (-4.70, 0.0),
-        'worker_2': (-1.68, 3.96),
-        'worker_3': (-2.40, 4.54),
-    }
-    act_rear, _ = evaluate_convoy_pacing(
-        'worker_2', coalition, exit_poses, c.DELIVERY_GOAL, 4.0, False, 0.0, False
-    )
-    assert act_rear == 'NONE'
 
-
-def test_explorer_selects_least_visited_nearest_waypoint():
-    """Resuming from delivery zone prioritizes unvisited corridor waypoints nearby."""
-    waypoints = c.WORKER_WAYPOINTS['worker_3']
-    visits = [1, 3, 0, 0]
-    idx = pick_least_visited_waypoint(waypoints, visits, -5.2, 0.0)
-    assert idx == 3  # (-1.5, -4.0) is closest unvisited to delivery zone
-    visits[3] = 1
-    next_idx = pick_least_visited_waypoint(
-        waypoints, visits, waypoints[3][0], waypoints[3][1], exclude_idx=3
-    )
-    assert next_idx == 2  # Sweeps east along Y=-4.0 to (5.5, -4.0)
-
-
-def test_explorer_expands_to_global_corridors_after_sector_sweep():
-    """Once all regional waypoints are reached once, explorer expands to unvisited corridors."""
-    from colony_worker.explorer import RegionalExplorer
-
-    orig_len = len(c.WORKER_WAYPOINTS['worker_1'])
-    explorer = RegionalExplorer.__new__(RegionalExplorer)
-    explorer.worker_id = 'worker_1'
-    explorer.waypoints = list(c.WORKER_WAYPOINTS['worker_1'])
-    explorer.visit_attempts = [1] * len(explorer.waypoints)
-    explorer.current_idx = 0
-    explorer._expanded_to_global = False
-
-    chosen = explorer.select_least_visited_waypoint(5.5, 2.0, exclude_idx=2)
-    assert explorer._expanded_to_global is True
-    assert len(explorer.waypoints) > orig_len
-    assert len(c.WORKER_WAYPOINTS['worker_1']) == orig_len
-    assert explorer.visit_attempts[chosen] == 0
-
-
-def test_leader_trail_follower_bypasses_floor_box_on_same_side():
-    """Follower tracks curved leader trail around a floor box instead of cutting through it."""
-    from colony_worker.convoy_controller import LeaderTrail, compute_follower_cmd
-
+def test_leader_trail_follower_tracks_curved_bypass():
     trail = LeaderTrail(sample_dist=0.04)
-    # Leader curves north around box_light_2 at (2.46, 3.88) via Y=4.50
     waypoints = [
         (3.10, 3.90), (2.95, 4.10), (2.75, 4.35), (2.50, 4.50),
         (2.25, 4.50), (2.00, 4.30), (1.80, 4.05),
@@ -207,95 +79,157 @@ def test_leader_trail_follower_bypasses_floor_box_on_same_side():
         trail.update(x, y, t)
         t += 0.5
 
-    # Follower entering bend at (3.00, 3.95) facing west (pi) must steer north (+wz) along curve
     vx, wz, reached, is_direct = compute_follower_cmd(
         mx=3.00, my=3.95, myaw=math.pi,
         rank=1, coalition_size=2, trail=trail,
         coalition_peer_poses={'worker_3': (1.80, 4.05)},
         predecessor_id='worker_3',
-        final_target=(-5.2, 0.45),
+        final_target=(c.DELIVERY_GOAL[0], 0.50),
         leader_pose=(1.80, 4.05),
         leader_in_delivery_zone=False,
-        lidar_clearances=(3.5, 3.5, 3.5),
+        lidar_clearances=(5.0, 5.0, 5.0),
         is_direct_final=False,
     )
     assert not reached and not is_direct
     assert vx > 0.10
-    assert wz < 0.0  # Facing west (pi), steering north (+Y) is clockwise (negative wz)
+    assert wz < 0.0
 
 
-def test_follower_lidar_ignores_coalition_peer_but_shields_floor_box():
-    """Non-peer lidar clearance masks teammate hits while detecting floor boxes."""
-    from colony_worker.convoy_controller import compute_non_peer_lidar_clearance
-
-    # 360 rays [-pi, +pi], ray 180 points dead ahead (0 rad)
-    ranges = [3.5] * 360
-    angle_min = -math.pi
-    angle_inc = (2.0 * math.pi) / 360.0
-    # Put a teammate 0.45 m dead ahead at (1.45, 0.0) when robot is at (1.0, 0.0, yaw=0)
-    ranges[180] = 0.45
-    # Put an actual box 0.30 m to the front-right (-30 deg -> index 150)
-    ranges[150] = 0.30
+def test_follower_depth_scan_ignores_peer_but_shields_obstacle():
+    # 120-degree depth_scan [-pi/3, +pi/3] with 121 rays
+    n_rays = 121
+    angle_min = -math.pi / 3.0
+    angle_inc = (2.0 * math.pi / 3.0) / (n_rays - 1)
+    ranges = [5.0] * n_rays
+    # Peer dead ahead at 0.45m (index 60) -> world (1.50, 0.0)
+    ranges[60] = 0.45
+    # Obstacle at -45 deg (index 15) at 0.30m -> well outside peer mask radius
+    ranges[15] = 0.30
 
     d_center, d_left, d_right = compute_non_peer_lidar_clearance(
         ranges=ranges, angle_min=angle_min, angle_increment=angle_inc,
-        range_min=0.12, range_max=3.5,
+        range_min=0.15, range_max=5.0,
         robot_pose=(1.0, 0.0, 0.0),
-        coalition_peer_poses=[(1.45, 0.0)],
+        coalition_peer_poses=[(1.50, 0.0)],
     )
-    assert d_center == 3.5  # Teammate filtered out
-    assert math.isclose(d_right, 0.30, abs_tol=1e-3)  # Floor box detected
-    assert d_left == 3.5
+    assert d_center == 5.0
+    assert math.isclose(d_right, 0.30, abs_tol=1e-3)
+    assert d_left == 5.0
 
 
-def test_leader_speed_limit_smooth_ramp_and_never_zero_in_corridor():
-    """Leader smoothly scales speed down when followers lag without cancelling Nav2."""
-    from colony_worker.convoy_controller import compute_leader_speed_limit
+def test_leader_speed_limit_and_direct_final_delivery():
+    gx, gy = c.DELIVERY_GOAL
+    # 2-robot pair within natural 1.15m span -> 0.0 (full cruise speed)
+    assert compute_leader_speed_limit((1.0, 4.0), [(2.05, 4.0)], c.DELIVERY_GOAL, 2) == 0.0
+    # 3-robot heavy coalition at gather-triangle span 1.20m -> 0.0 (no startup crawl!)
+    assert compute_leader_speed_limit((1.0, 4.0), [(1.6, 4.0), (2.2, 4.0)], c.DELIVERY_GOAL, 3) == 0.0
+    # Moderate lag beyond s_full -> smooth reduced speed >= 0.20 m/s
+    v_mid = compute_leader_speed_limit((1.0, 4.0), [(2.60, 4.0)], c.DELIVERY_GOAL, 2)
+    assert 0.20 < v_mid < 0.44
+    v_heavy_far = compute_leader_speed_limit((1.0, 4.0), [(2.0, 4.0), (4.0, 4.0)], c.DELIVERY_GOAL, 3)
+    assert math.isclose(v_heavy_far, 0.20, abs_tol=1e-4)
+    # Inside Home Base -> full speed restored
+    assert compute_leader_speed_limit((gx + 0.5, gy), [(gx + 3.0, gy)], c.DELIVERY_GOAL, 2) == 0.0
 
-    # Cohesive 2-robot pair -> 0.0 (unlimited / full 0.30 m/s)
-    assert compute_leader_speed_limit((1.0, 4.0), [(1.50, 4.0)], c.DELIVERY_GOAL, 2) == 0.0
-    # Moderate lag -> intermediate reduced speed
-    v_mid = compute_leader_speed_limit((1.0, 4.0), [(1.77, 4.0)], c.DELIVERY_GOAL, 2)
-    assert 0.05 < v_mid < 0.30
-    # Large lag -> slow crawl (still > 0 so Nav2 never cancels or blocks exit)
-    v_crawl = compute_leader_speed_limit((1.0, 4.0), [(2.10, 4.0)], c.DELIVERY_GOAL, 2)
-    assert v_crawl == 0.05
-    # Inside delivery zone -> full speed restored
-    assert compute_leader_speed_limit((-4.5, 0.0), [(-3.2, 0.0)], c.DELIVERY_GOAL, 2) == 0.0
-
-
-def test_follower_switches_to_direct_final_delivery_west_of_shelves():
-    """Follower transitions cleanly to final offset west of X=-3.15 and stops on arrival."""
-    from colony_worker.convoy_controller import LeaderTrail, compute_follower_cmd
-
-    trail = LeaderTrail()
-    trail.reset(-4.5, 0.0, 0.0)
-
-    vx, wz, reached, is_direct = compute_follower_cmd(
-        mx=-3.40, my=0.80, myaw=math.pi,
-        rank=1, coalition_size=2, trail=trail,
-        coalition_peer_poses={'worker_1': (-5.20, -0.45)},
-        predecessor_id='worker_1',
-        final_target=(-5.20, 0.45),
-        leader_pose=(-5.20, -0.45),
-        leader_in_delivery_zone=True,
-        lidar_clearances=(3.5, 3.5, 3.5),
+    # Verify Rank-2 clean wakeup queuing behind Rank-1 when trail < 0.70m
+    short_trail = LeaderTrail()
+    short_trail.reset(1.0, 2.0, 0.0)
+    short_trail.update(1.3, 2.0, 0.5)
+    vx_r2, wz_r2, reached_r2, _ = compute_follower_cmd(
+        mx=2.2, my=2.0, myaw=math.pi,
+        rank=2, coalition_size=3, trail=short_trail,
+        coalition_peer_poses={'worker_1': (1.3, 2.0), 'worker_2': (1.6, 2.0)},
+        predecessor_id='worker_2',
+        final_target=(gx, gy),
+        leader_pose=(1.3, 2.0),
+        leader_in_delivery_zone=False,
+        lidar_clearances=(4.5, 4.5, 4.5),
         is_direct_final=False,
     )
-    assert is_direct is True
-    assert reached is False
-    assert vx > 0.10
+    assert not reached_r2
+    assert vx_r2 > 0.15
 
-    vx2, wz2, reached2, _ = compute_follower_cmd(
-        mx=-5.10, my=0.40, myaw=math.pi,
+    trail = LeaderTrail()
+    trail.reset(gx, gy - 0.5, 0.0)
+    vx, wz, reached, is_direct = compute_follower_cmd(
+        mx=gx + 0.10, my=gy + 0.45, myaw=math.pi,
         rank=1, coalition_size=2, trail=trail,
-        coalition_peer_poses={'worker_1': (-5.20, -0.45)},
+        coalition_peer_poses={'worker_1': (gx, gy - 0.5)},
         predecessor_id='worker_1',
-        final_target=(-5.20, 0.45),
-        leader_pose=(-5.20, -0.45),
+        final_target=(gx, gy + 0.5),
+        leader_pose=(gx, gy - 0.5),
         leader_in_delivery_zone=True,
-        lidar_clearances=(3.5, 3.5, 3.5),
+        lidar_clearances=(4.5, 4.5, 4.5),
         is_direct_final=True,
     )
-    assert reached2 is True
-    assert vx2 == 0.0 and wz2 == 0.0
+    assert is_direct is True
+    assert reached is True
+    assert vx == 0.0 and wz == 0.0
+
+
+def test_worker_return_home_and_park_transitions():
+    """Exploring worker returns to configured start pose and parks IDLE upon exploration complete."""
+    assert c.TOPIC_EXPLORATION_COMPLETE == '/exploration_complete'
+
+    w = WorkerNode.__new__(WorkerNode)
+    fake_clock = FakeRosNode()._clock
+    fake_clock.sim_time_sec = 50.0
+    w.worker_id = 'worker_2'
+    w.state = c.WorkerState.EXPLORING
+    w.has_valid_pose = True
+    w.current_x = 4.0
+    w.current_y = 3.0
+    w.current_yaw = 0.0
+    w.active_box_id = ''
+    w.current_task_id = ''
+    w.current_phase = ''
+    w.is_recovering = False
+    w.exploration_complete = False
+    w.is_returning_home = False
+    w.is_parked_home = False
+    w.task_goal_handle = None
+    w._nav_goal_seq = 0
+    w._convoy_follower_active = False
+    w._leader_speed_limit_last = 0.0
+    w.coalition_workers = []
+    w.delivery_idle_start_time = 0.0
+    w.waiting_start_time = 0.0
+
+    nav_calls = []
+    patrol_calls = []
+    w.get_clock = lambda: fake_clock
+    w.get_logger = lambda: FakeRosNode()._logger
+    w._cancel_timer = lambda _name: None
+    w._cancel_recovery_timers = lambda: None
+    w._reset_convoy_state = lambda: None
+    w._cancel_task_goal = lambda: None
+    w._stop_motion = lambda: None
+    w._publish_status = lambda: None
+    w.explorer = SimpleNamespace(
+        stop_patrol=lambda: patrol_calls.append('stop'),
+        start_patrol=lambda **_kw: patrol_calls.append('start'),
+    )
+    w._navigate_to_target = lambda tx, ty, phase, **_kw: nav_calls.append((tx, ty, phase))
+
+    w._exploration_complete_callback(Bool(data=True))
+    hx, hy, _ = c.ROBOT_START_POSITIONS['worker_2']
+    assert w.exploration_complete is True
+    assert w.is_returning_home is True
+    assert w.is_parked_home is False
+    assert nav_calls == [(hx, hy, 'RETURN_HOME')]
+    assert patrol_calls == ['stop']
+
+    # Arrival at start pose finishes parking cleanly in IDLE
+    w.current_x, w.current_y = hx, hy
+    fut = SimpleNamespace(result=lambda: SimpleNamespace(status=GoalStatus.STATUS_SUCCEEDED))
+    w._task_result_callback('RETURN_HOME', hx, hy, w._nav_goal_seq, fut)
+    assert w.is_returning_home is False
+    assert w.is_parked_home is True
+    assert w.state == c.WorkerState.IDLE
+
+    # Calling resume_exploration after a late task must route back home, not restart MARVEL patrol
+    w.current_x, w.current_y = 2.0, 1.0
+    w.is_parked_home = False
+    w.resume_exploration()
+    assert len(nav_calls) == 2
+    assert patrol_calls.count('start') == 0

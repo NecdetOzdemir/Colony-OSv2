@@ -7,6 +7,15 @@ from typing import Dict, Tuple
 from colony_config import config as c
 
 
+def _in_any_expanded_shelf(x: float, y: float, pad: float) -> bool:
+    for shelf in c.SHELVES:
+        sx_min, sx_max = shelf['x_bounds']
+        sy_min, sy_max = shelf['y_bounds']
+        if (sx_min - pad) < x < (sx_max + pad) and (sy_min - pad) < y < (sy_max + pad):
+            return True
+    return False
+
+
 def project_outside_shelves_and_bounds(
     x: float,
     y: float,
@@ -19,36 +28,63 @@ def project_outside_shelves_and_bounds(
 
     wx_min, wx_max = c.WAREHOUSE_X_BOUNDS
     wy_min, wy_max = c.WAREHOUSE_Y_BOUNDS
-    px = max(wx_min + pad, min(wx_max - pad, float(x)))
-    py = max(wy_min + pad, min(wy_max - pad, float(y)))
+    ox = max(wx_min + pad, min(wx_max - pad, float(x)))
+    oy = max(wy_min + pad, min(wy_max - pad, float(y)))
+    px, py = ox, oy
 
-    for shelf in c.SHELVES:
-        sx_min, sx_max = shelf['x_bounds']
-        sy_min, sy_max = shelf['y_bounds']
-        ex_min = sx_min - pad
-        ex_max = sx_max + pad
-        ey_min = sy_min - pad
-        ey_max = sy_max + pad
+    for _ in range(4):
+        moved = False
+        for shelf in c.SHELVES:
+            sx_min, sx_max = shelf['x_bounds']
+            sy_min, sy_max = shelf['y_bounds']
+            ex_min = sx_min - pad
+            ex_max = sx_max + pad
+            ey_min = sy_min - pad
+            ey_max = sy_max + pad
 
-        if ex_min < px < ex_max and ey_min < py < ey_max:
-            d_left = px - ex_min
-            d_right = ex_max - px
-            d_bottom = py - ey_min
-            d_top = ey_max - py
-            min_d = min(d_left, d_right, d_bottom, d_top)
-            if min_d == d_bottom:
-                py = ey_min
-            elif min_d == d_top:
-                py = ey_max
-            elif min_d == d_left:
-                px = ex_min
-            else:
-                px = ex_max
+            if ex_min < px < ex_max and ey_min < py < ey_max:
+                d_left = px - ex_min
+                d_right = ex_max - px
+                d_bottom = py - ey_min
+                d_top = ey_max - py
+                min_d = min(d_left, d_right, d_bottom, d_top)
+                if min_d == d_bottom:
+                    py = ey_min
+                elif min_d == d_top:
+                    py = ey_max
+                elif min_d == d_left:
+                    px = ex_min
+                else:
+                    px = ex_max
+                moved = True
+        px = max(wx_min + pad, min(wx_max - pad, px))
+        py = max(wy_min + pad, min(wy_max - pad, py))
+        if not moved:
+            break
 
-    return (
-        max(wx_min + pad, min(wx_max - pad, px)),
-        max(wy_min + pad, min(wy_max - pad, py)),
-    )
+    # Resolve multi-wall L-corner / T-junction ping-pong by sampling exterior faces & corners
+    if _in_any_expanded_shelf(px, py, pad):
+        candidates = []
+        for shelf in c.SHELVES:
+            sx_min, sx_max = shelf['x_bounds']
+            sy_min, sy_max = shelf['y_bounds']
+            ex_min, ex_max = sx_min - pad, sx_max + pad
+            ey_min, ey_max = sy_min - pad, sy_max + pad
+            if not (ex_min - 1.0 <= ox <= ex_max + 1.0 and ey_min - 1.0 <= oy <= ey_max + 1.0):
+                continue
+            for cx, cy in (
+                (ex_min, oy), (ex_max, oy), (ox, ey_min), (ox, ey_max),
+                (ex_min, py), (ex_max, py), (px, ey_min), (px, ey_max),
+                (ex_min, ey_min), (ex_min, ey_max), (ex_max, ey_min), (ex_max, ey_max),
+            ):
+                cx_c = max(wx_min + pad, min(wx_max - pad, cx))
+                cy_c = max(wy_min + pad, min(wy_max - pad, cy))
+                if not _in_any_expanded_shelf(cx_c, cy_c, pad):
+                    candidates.append((cx_c, cy_c))
+        if candidates:
+            px, py = min(candidates, key=lambda pt: math.hypot(pt[0] - ox, pt[1] - oy))
+
+    return (px, py)
 
 
 class SmoothBoxCarrier:
@@ -70,13 +106,14 @@ class SmoothBoxCarrier:
         target_y: float,
         box_size: float,
         t_now: float,
-        max_xy_speed: float = 0.60,
-        max_step_xy: float = 0.06,
-        max_z_speed: float = 0.90,
+        max_xy_speed: float = 1.00,
+        max_step_xy: float = 0.10,
+        max_z_speed: float = 1.10,
     ) -> Tuple[float, float, float]:
         """Advance box smoothly toward clamped coalition centroid and lift height."""
         goal_x, goal_y = project_outside_shelves_and_bounds(target_x, target_y, box_size)
-        lift_z = 0.28 + (float(box_size) / 2.0)
+        # Bottom face hovers at z=0.36m, staying 20cm above the 0.16m RGB-D cameras
+        lift_z = 0.36 + (float(box_size) / 2.0)
 
         if box_id not in self._states:
             self._states[box_id] = (goal_x, goal_y, lift_z, float(t_now))

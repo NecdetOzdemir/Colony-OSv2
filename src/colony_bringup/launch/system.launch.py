@@ -79,6 +79,9 @@ def generate_launch_description():
 
     fastdds_profile = os.path.join(colony_bringup_share, 'config', 'fastdds_shm.xml')
     set_fastdds = SetEnvironmentVariable('FASTRTPS_DEFAULT_PROFILES_FILE', fastdds_profile)
+    set_localhost_only = SetEnvironmentVariable('ROS_LOCALHOST_ONLY', '1')
+    set_ign_ip = SetEnvironmentVariable('IGN_IP', '127.0.0.1')
+    set_gz_ip = SetEnvironmentVariable('GZ_IP', '127.0.0.1')
 
     headless = LaunchConfiguration('headless')
     random_seed = LaunchConfiguration('random_seed')
@@ -98,7 +101,24 @@ def generate_launch_description():
         }.items(),
     )
 
-    # 2. Autonomous Workers (delayed by 16s so Gazebo & all 3 staggered Nav2 stacks are active)
+    # 2. MARVEL Centralized Cooperative Exploration Planner (delayed by 14s)
+    marvel_planner_node = Node(
+        package='colony_worker',
+        executable='marvel_planner_node',
+        name='marvel_planner_node',
+        output='screen',
+        parameters=[{
+            'use_sim_time': True,
+            'greedy': True,
+            'plan_period_sec': 1.0,
+        }],
+    )
+    delayed_marvel = TimerAction(
+        period=14.0,
+        actions=[marvel_planner_node],
+    )
+
+    # 3. Autonomous Workers (delayed by 15s so Gazebo, Fog-of-War & Nav2 stacks are active)
     workers_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(colony_worker_share, 'launch', 'workers.launch.py')
@@ -108,11 +128,11 @@ def generate_launch_description():
         }.items(),
     )
     delayed_workers = TimerAction(
-        period=16.0,
+        period=15.0,
         actions=[workers_launch],
     )
 
-    # 3. Colony Queen Node (delayed by 17s)
+    # 4. Colony Queen Node (delayed by 16s)
     queen_node = Node(
         package='colony_queen',
         executable='queen_node',
@@ -125,12 +145,15 @@ def generate_launch_description():
         condition=IfCondition(enable_queen),
     )
     delayed_queen = TimerAction(
-        period=17.0,
+        period=16.0,
         actions=[queen_node],
     )
 
     return LaunchDescription([
         set_fastdds,
+        set_localhost_only,
+        set_ign_ip,
+        set_gz_ip,
         DeclareLaunchArgument(
             'headless',
             default_value='true',
@@ -148,8 +171,8 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'algorithm_mode',
-            default_value='FCFS',
-            description='Algorithm mode: FCFS or AUCTION',
+            default_value='AUCTION',
+            description='Algorithm mode: AUCTION or FCFS',
         ),
         DeclareLaunchArgument(
             'queen',
@@ -163,6 +186,7 @@ def generate_launch_description():
         ),
         OpaqueFunction(function=_configure_runtime),
         navigation_launch,
+        delayed_marvel,
         delayed_workers,
         delayed_queen,
     ])

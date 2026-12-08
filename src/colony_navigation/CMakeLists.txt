@@ -15,6 +15,7 @@ install(
 
 install(
   PROGRAMS
+    scripts/fog_of_war_mapper.py
     scripts/generate_nav2_params.py
     scripts/tf_relay.py
     scripts/send_fleet_goals.py

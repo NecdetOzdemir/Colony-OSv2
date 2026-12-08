@@ -1,9 +1,9 @@
-# COLONY-OS — Uygulama Planı (v1.2 — FINAL)
+# COLONY-OS — Uygulama Planı (v2.0 — MARVEL × Colony-OSv2)
 
 Proje: Kraliçe-İşçi modeline dayalı çok robotlu görev yönetimi
 Kaynak: "COLONY-OS: Master Mühendislik Şartnamesi ve AI Çalışma Planı" + Colony_OS_Project_Plan.docx
-Durum: FAZ 5B TAMAMLANDI & DOĞRULANDI ✅ (Faz 1, 2A, 2B, 3, 4, 5A ve 5B doğrulandı. Sıradaki: FAZ 6–7 Logger ve Karşılaştırma Analizi).
-Tarih: 24 Kasım 2026 (Son Güncelleme)
+Durum: FAZ 5C TAMAMLANDI & DOĞRULANDI ✅ (Faz 1, 2A, 2B, 3, 4, 5A, 5B ve 5C doğrulandı. Sıradaki: FAZ 6–7 Logger ve Karşılaştırma Analizi).
+Tarih: 8 Aralık 2026 (Son Güncelleme)
 
 ## 0. Nasıl İlerleyeceğiz
 
@@ -278,6 +278,22 @@ ros2 topic echo /task_assignment
 Kabul kriteri: Her açık artırmada en düşük cost_distance değerine sahip robot(lar) seçilir; log'da teklifler ve kazanan görünür.
 **Doğrulama Sonucu:** ✅ Başarıyla doğrulandı. `auction_allocator.py` (ROS-bağımsız), `coalition_manager.py` (`AUCTION` + K2 kilitlenme ihalesi + yeniden deneme bekleme süresi), `queen_node.py` (`/bid_request`, `/bid_response`) ve `worker_node.py` (`/worker_k/compute_path_to_pose` gerçek Nav2 yol uzunluğu teklifi) entegre edildi. `17/17` pytest birim testi (`0.34 sn`) geçti. Canlı `AUCTION` (`random_seed:=1`) simülasyonunda 5 çok-robotlu ihalenin tamamı (`17–61 ms`) en kısa yollu işçiyi seçerek erken kapandı (`box_medium_1`: `worker_2: 7.95 m` vs `worker_1: 11.67 m`; `box_medium_4`: `worker_2: 4.94 m` vs `worker_1: 6.40 m`) ve `sim-vision` ile RViz2 görsel kanıtı (`.agent_vision/sim_verify.png`) doğrulandı.
 
+## 9.5 FAZ 5C — 36×24 m Labirent, 120° RGB-D Savaş Sisi, MARVEL 3D↔2D Keşif & Otonom Üsse Dönüş
+
+### Mimari Yükseltmeler
+
+- **36 m × 24 m 23 Duvarlı MARVEL Çıkmaz Sokak Labirenti (`config.py`, `generate_world.py`, `warehouse.sdf`, `map.pgm/yaml`):** `864 m²` arena (`X ∈ [-18, 18]`, `Y ∈ [-12, 12]`), tek koordinat merkezli `0.60 m` 23 duvar (`≥ 2.7 m` geçitler, `186` engelsiz `2.0 m` MARVEL düğümü), Batı teslimat üssü `(-16.0, 0.0)` (`4.5 m` spawn koruma bölgesi) ve başlangıç pozisyonları `(-14.0, +2.0 / 0.0 / -2.0)`.
+- **120° RGB-D Kamera & AMCL'siz Canlı Savaş Sisi (`fog_of_war_mapper.py`, `camera_box_detector.py`):** 360° LiDAR ve AMCL yerine 3 robotun `120°` derinlik kameralarından beslenen merkezi `368×248` (`0.10 m/cell`) canlı `/map` yayını; `depthimage_to_laserscan` yerel engel sakınması; `DETECTION_RADIUS = 3.0 m` + `120°` görüş konisi + `/map` açık hücre kapılı kutu tespiti.
+- **İnce 3D↔2D Dönüştürücü ile MARVEL (ICRA 2025) İşbirlikçi Keşif (`marvel_planner_node.py`, `graph_manager.py`, `marvel_explorer.py`):** `PolicyNet` (`marvel_finetuned.pth`, RTX 3060 ile ince ayarlı; `36×24 m` 23-duvar labirentte `43` adımda `%95` kaplama, `291.8 m` filo mesafesi vs ham model `52` adım / `387.0 m`). Mesafe orantılı kilit süresi `max(14.0, 6.0 + d/0.25)`, `8.0 sn` duraksama dedektörü, yalnız ziyaret edilen düğüm tabusu, `30 sn` dal kilidi ve aktif ekip arkadaşı fayda düşürmesi.
+- **Duvar Sıyrığı Budaması & Kutu Sayısından Bağımsız Üsse Dönüş (`/exploration_complete`, `RETURN_HOME`):** `extract_frontiers_marvel()` duvar dibi 1–2 hücrelik mikro frontier sıyrıklarını temizler; `ExplorationCompletionTracker` (`TOTAL_BOX_COUNT` bilgisi olmadan) `4.0 sn` sıfır frontier veya `%85+` doygunlukta `/exploration_complete` yayınlar ve robotlar `ROBOT_START_POSITIONS` noktalarına dönüp `IDLE` olarak park eder.
+- **Yerel Arayüz (`127.0.0.1`) İzolasyonu & Çok-Robot GATHER Dayanıklılığı:** FastDDS SHM/UDPv4 `127.0.0.1` whitelist + `ROS_LOCALHOST_ONLY=1` + `IGN_IP=127.0.0.1` + `GZ_IP=127.0.0.1`; `≥ 0.72 m` akıllı yaklaşma ofsetleri, `resolve_deadlock()` Box-3 ön-alımı (preemption) ve 4 geçişli dış cephe duvar-güvenli `SmoothBoxCarrier`.
+
+### 🛑 CHECKPOINT 5C — Doğrulama Sonucu [✅ ONAYLANDI - 08.12.2026]
+
+- `colcon build --symlink-install`: `8/8` paket hatasız derlendi.
+- `ament_flake8`: `0` stil hatası.
+- `pytest`: `61/61` birim testi + `45/45` statik kontrat E2E testi = `106/106` test geçti; başsız (headless) canlı Gazebo testlerinde `0` `Network is unreachable`, `0` Nav2 planlama hatası ve sorunsuz `/exploration_complete` tetiklemesi doğrulandı.
+
 ## 10. FAZ 6 ve 7 — Logger ve Karşılaştırma Analizi
 
 ### Görev 6.1 — logger_node.py
@@ -341,6 +357,7 @@ Kabul kriteri: 10 CSV dosyası doğru sütun sırasıyla oluşur; özet tablo ve
 | Faz 4 | Keşif, kutu algılama | Tamamlandı & Onaylandı ✅ (20.10.2026) |
 | Faz 5A | Kraliçe FCFS, koalisyon | Tamamlandı & Onaylandı ✅ (20.10.2026) |
 | Faz 5B | Auction (Açık Artırma) | Tamamlandı & Doğrulandı ✅ (24.11.2026) |
+| Faz 5C | 36×24m labirent, 120° RGB-D Savaş Sisi, MARVEL 3D↔2D, üsse dönüş & 127.0.0.1 | Tamamlandı & Doğrulandı ✅ (08.12.2026) |
 | Faz 6–7 | Logger, analiz | Sıradaki (Kullanıcı Onayını Bekliyor) |
 
 ## 13. Akademik Sunum ve Rapor Notları (Kod Dışı)

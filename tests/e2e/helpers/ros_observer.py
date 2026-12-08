@@ -116,6 +116,9 @@ class RosTelemetryObserver:
         )
         if fastdds_xml.is_file():
             os.environ.setdefault("FASTRTPS_DEFAULT_PROFILES_FILE", str(fastdds_xml))
+        os.environ.setdefault("ROS_LOCALHOST_ONLY", "1")
+        os.environ.setdefault("IGN_IP", "127.0.0.1")
+        os.environ.setdefault("GZ_IP", "127.0.0.1")
 
         if not rclpy.ok():
             rclpy.init()

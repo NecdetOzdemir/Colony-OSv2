@@ -1,30 +1,30 @@
 Panels:
   - Class: rviz_common/Displays
-    Help Height: 78
+    Help Height: 70
     Name: Displays
     Property Tree Widget:
       Expanded:
         - /Global Options1
-        - /Map1
+        - /Camera FoV Cones1
+        - /MARVEL Graph & Goals1
         - /Discovered Boxes1
       Splitter Ratio: 0.5
-    Tree Height: 600
+    Tree Height: 70
   - Class: rviz_common/Views
     Expanded:
       - /Current View1
     Name: Views
     Splitter Ratio: 0.5
-
 Visualization Manager:
   Class: ""
   Displays:
-    - Alpha: 0.5
-      Cell Size: 1
+    - Alpha: 0.3499999940395355
+      Cell Size: 2
       Class: rviz_default_plugins/Grid
-      Color: 160; 160; 164
+      Color: 120; 120; 130
       Enabled: true
       Line Style:
-        Line Width: 0.03
+        Line Width: 0.029999999329447746
         Value: Lines
       Name: Grid
       Normal Cell Count: 0
@@ -36,16 +36,16 @@ Visualization Manager:
       Plane Cell Count: 20
       Reference Frame: <Fixed Frame>
       Value: true
-
-    - Alpha: 0.7
+    - Alpha: 0.9200000166893005
       Class: rviz_default_plugins/Map
       Color Scheme: map
-      Draw Behind: false
+      Draw Behind: true
       Enabled: true
-      Name: Map
+      Name: Map (Fog of War)
       Topic:
         Depth: 5
         Durability Policy: Transient Local
+        Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /map
@@ -57,8 +57,33 @@ Visualization Manager:
         Value: /map_updates
       Use Timestamp: false
       Value: true
-
-    # Robot 1 (Green)
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Camera FoV Cones
+      Namespaces:
+        camera_fov: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /fov_cones
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: MARVEL Graph & Goals
+      Namespaces:
+        marvel_edges: true
+        marvel_frontiers: true
+        marvel_goals: true
+        marvel_nodes: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /marvel_markers
+      Value: true
     - Alpha: 1
       Class: rviz_default_plugins/RobotModel
       Collision Enabled: false
@@ -77,6 +102,42 @@ Visualization Manager:
         Expand Link Details: false
         Expand Tree: false
         Link Tree Style: Links in Alphabetic Order
+        worker_1/base_footprint:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        worker_1/base_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        worker_1/camera_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        worker_1/camera_link/rgbd_camera:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        worker_1/camera_optical_frame:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        worker_1/caster_back_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        worker_1/wheel_left_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        worker_1/wheel_right_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
       Mass Properties:
         Inertia: false
         Mass: false
@@ -85,51 +146,68 @@ Visualization Manager:
       Update Interval: 0
       Value: true
       Visual Enabled: true
-
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
         Max Value: 10
         Min Value: -10
         Value: true
+      Axis: Z
+      Channel Name: intensity
       Class: rviz_default_plugins/LaserScan
       Color: 0; 255; 0
       Color Transformer: FlatColor
       Decay Time: 0
       Enabled: true
-      Name: LaserScan Worker 1
+      Invert Rainbow: false
+      Max Color: 255; 255; 255
+      Max Intensity: 4096
+      Min Color: 0; 0; 0
+      Min Intensity: 0
+      Name: DepthScan Worker 1 (120 deg)
       Position Transformer: XYZ
-      Queue Size: 10
       Selectable: false
       Size (Pixels): 4
-      Size (m): 0.08
+      Size (m): 0.07999999821186066
       Style: Points
       Topic:
         Depth: 5
         Durability Policy: Volatile
+        Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Best Effort
-        Value: /worker_1/scan
+        Value: /worker_1/depth_scan
       Use Fixed Frame: true
       Use rainbow: false
       Value: true
-
     - Alpha: 1
+      Buffer Length: 1
       Class: rviz_default_plugins/Path
       Color: 0; 255; 0
       Enabled: true
+      Head Diameter: 0.30000001192092896
+      Head Length: 0.20000000298023224
+      Length: 0.30000001192092896
       Line Style: Lines
-      Line Width: 0.06
+      Line Width: 0.07000000029802322
       Name: Path Worker 1
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0
+      Pose Color: 255; 85; 255
+      Pose Style: None
+      Radius: 0.029999999329447746
+      Shaft Diameter: 0.10000000149011612
+      Shaft Length: 0.10000000149011612
       Topic:
         Depth: 5
         Durability Policy: Volatile
+        Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /worker_1/plan
       Value: true
-
-    # Robot 2 (Yellow)
     - Alpha: 1
       Class: rviz_default_plugins/RobotModel
       Collision Enabled: false
@@ -148,6 +226,42 @@ Visualization Manager:
         Expand Link Details: false
         Expand Tree: false
         Link Tree Style: Links in Alphabetic Order
+        worker_2/base_footprint:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        worker_2/base_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        worker_2/camera_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        worker_2/camera_link/rgbd_camera:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        worker_2/camera_optical_frame:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        worker_2/caster_back_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        worker_2/wheel_left_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        worker_2/wheel_right_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
       Mass Properties:
         Inertia: false
         Mass: false
@@ -156,51 +270,68 @@ Visualization Manager:
       Update Interval: 0
       Value: true
       Visual Enabled: true
-
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
         Max Value: 10
         Min Value: -10
         Value: true
+      Axis: Z
+      Channel Name: intensity
       Class: rviz_default_plugins/LaserScan
       Color: 255; 220; 0
       Color Transformer: FlatColor
       Decay Time: 0
       Enabled: true
-      Name: LaserScan Worker 2
+      Invert Rainbow: false
+      Max Color: 255; 255; 255
+      Max Intensity: 4096
+      Min Color: 0; 0; 0
+      Min Intensity: 0
+      Name: DepthScan Worker 2 (120 deg)
       Position Transformer: XYZ
-      Queue Size: 10
       Selectable: false
       Size (Pixels): 4
-      Size (m): 0.08
+      Size (m): 0.07999999821186066
       Style: Points
       Topic:
         Depth: 5
         Durability Policy: Volatile
+        Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Best Effort
-        Value: /worker_2/scan
+        Value: /worker_2/depth_scan
       Use Fixed Frame: true
       Use rainbow: false
       Value: true
-
     - Alpha: 1
+      Buffer Length: 1
       Class: rviz_default_plugins/Path
       Color: 255; 220; 0
       Enabled: true
+      Head Diameter: 0.30000001192092896
+      Head Length: 0.20000000298023224
+      Length: 0.30000001192092896
       Line Style: Lines
-      Line Width: 0.06
+      Line Width: 0.07000000029802322
       Name: Path Worker 2
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0
+      Pose Color: 255; 85; 255
+      Pose Style: None
+      Radius: 0.029999999329447746
+      Shaft Diameter: 0.10000000149011612
+      Shaft Length: 0.10000000149011612
       Topic:
         Depth: 5
         Durability Policy: Volatile
+        Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /worker_2/plan
       Value: true
-
-    # Robot 3 (Cyan/Blue)
     - Alpha: 1
       Class: rviz_default_plugins/RobotModel
       Collision Enabled: false
@@ -219,6 +350,42 @@ Visualization Manager:
         Expand Link Details: false
         Expand Tree: false
         Link Tree Style: Links in Alphabetic Order
+        worker_3/base_footprint:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        worker_3/base_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        worker_3/camera_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        worker_3/camera_link/rgbd_camera:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        worker_3/camera_optical_frame:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        worker_3/caster_back_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        worker_3/wheel_left_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        worker_3/wheel_right_link:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
       Mass Properties:
         Inertia: false
         Mass: false
@@ -227,56 +394,74 @@ Visualization Manager:
       Update Interval: 0
       Value: true
       Visual Enabled: true
-
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
         Max Value: 10
         Min Value: -10
         Value: true
+      Axis: Z
+      Channel Name: intensity
       Class: rviz_default_plugins/LaserScan
       Color: 0; 200; 255
       Color Transformer: FlatColor
       Decay Time: 0
       Enabled: true
-      Name: LaserScan Worker 3
+      Invert Rainbow: false
+      Max Color: 255; 255; 255
+      Max Intensity: 4096
+      Min Color: 0; 0; 0
+      Min Intensity: 0
+      Name: DepthScan Worker 3 (120 deg)
       Position Transformer: XYZ
-      Queue Size: 10
       Selectable: false
       Size (Pixels): 4
-      Size (m): 0.08
+      Size (m): 0.07999999821186066
       Style: Points
       Topic:
         Depth: 5
         Durability Policy: Volatile
+        Filter size: 10
         History Policy: Keep Last
-        Reliability Policy: Best Effort
-        Value: /worker_3/scan
+        Reliability Policy: Reliable
+        Value: /worker_3/depth_scan
       Use Fixed Frame: true
       Use rainbow: false
       Value: true
-
     - Alpha: 1
+      Buffer Length: 1
       Class: rviz_default_plugins/Path
       Color: 0; 200; 255
       Enabled: true
+      Head Diameter: 0.30000001192092896
+      Head Length: 0.20000000298023224
+      Length: 0.30000001192092896
       Line Style: Lines
-      Line Width: 0.06
+      Line Width: 0.07000000029802322
       Name: Path Worker 3
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0
+      Pose Color: 255; 85; 255
+      Pose Style: None
+      Radius: 0.029999999329447746
+      Shaft Diameter: 0.10000000149011612
+      Shaft Length: 0.10000000149011612
       Topic:
         Depth: 5
         Durability Policy: Volatile
+        Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /worker_3/plan
       Value: true
-
-    # 10 Boxes in Warehouse
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
       Name: Discovered Boxes
       Namespaces:
-        {}
+        box_labels: true
+        boxes: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -284,10 +469,23 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /discovered_boxes_markers
       Value: true
-
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Max Value: 1
+      Median window: 5
+      Min Value: 0
+      Name: Worker 1 RGB Camera
+      Normalize Range: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Value: /worker_1/camera/image
+      Value: true
   Enabled: true
   Global Options:
-    Background Color: 40; 40; 40
+    Background Color: 24; 24; 28
     Fixed Frame: map
     Frame Rate: 30
   Name: root
@@ -297,13 +495,16 @@ Visualization Manager:
     - Class: rviz_default_plugins/MoveCamera
     - Class: rviz_default_plugins/Select
     - Class: rviz_default_plugins/FocusCamera
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
   Value: true
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 16.0
+      Distance: 46.0
       Enable Stereo Rendering:
-        Stereo Eye Separation: 0.06
+        Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
@@ -312,11 +513,26 @@ Visualization Manager:
         Y: 0.0
         Z: 0.0
       Focal Shape Fixed Size: true
-      Focal Shape Size: 0.05
+      Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
-      Near Clip Distance: 0.01
-      Pitch: 1.15
+      Near Clip Distance: 0.009999999776482582
+      Pitch: 1.1197967529296875
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz)
-      Yaw: 0.0
+      Yaw: 0.15499962866306305
+    Saved: ~
+Window Geometry:
+  Displays:
+    collapsed: false
+  Height: 1016
+  Hide Left Dock: false
+  Hide Right Dock: false
+  QMainWindow State: 000000ff00000000fd0000000100000000000001cb0000039efc0200000003fb000000260057006f0072006b00650072002000310020005200470042002000430061006d006500720061010000003d000001960000002800fffffffb000000100044006900730070006c00610079007301000001d9000000c9000000c900fffffffb0000000a0056006900650077007301000002a800000133000000a400ffffff000005690000039e00000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
+  Views:
+    collapsed: false
+  Width: 1850
+  Worker 1 RGB Camera:
+    collapsed: false
+  X: 70
+  Y: 27

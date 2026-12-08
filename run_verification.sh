@@ -14,7 +14,7 @@ HEADLESS="${HEADLESS:-false}"
 MODE="${MODE:-FCFS}"
 SEED="${SEED:-1}"
 
-CLEANUP_PATTERN="ign gazebo|ros_gz_bridge|parameter_bridge|box_spawner|spawn_robots|robot_state_publisher|queen_node|worker_node|rviz2|nav2_|lifecycle_manager|tf_relay|screen_recorder.py"
+CLEANUP_PATTERN="ign gazebo|ros_gz_bridge|parameter_bridge|box_spawner|spawn_robots|robot_state_publisher|queen_node|worker_node|marvel_planner|fog_of_war_mapper|depthimage_to_laserscan|rviz2|nav2_|lifecycle_manager|tf_relay|screen_recorder.py"
 UID_NUM="$(id -u)"
 SIM_PID=""
 CLEANED_UP=0
@@ -97,6 +97,10 @@ if [ -f /usr/share/vulkan/icd.d/nvidia_icd.json ]; then
     export __GLX_VENDOR_LIBRARY_NAME=nvidia
     export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json
 fi
+
+export ROS_LOCALHOST_ONLY=1
+export IGN_IP=127.0.0.1
+export GZ_IP=127.0.0.1
 
 setsid ros2 launch colony_bringup system.launch.py \
     headless:="$HEADLESS" \

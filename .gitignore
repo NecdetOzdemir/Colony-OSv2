@@ -27,6 +27,11 @@ htmlcov/
 *.bag
 *.log
 
+# Pretrained MARVEL Weights (59 MB base weights downloaded via scripts/download_marvel_weights.sh;
+# 6 MB warehouse fine-tuned weights are tracked for out-of-the-box execution)
+src/colony_worker/models/*.pth
+!src/colony_worker/models/marvel_finetuned.pth
+
 # Operating System Files
 .DS_Store
 Thumbs.db

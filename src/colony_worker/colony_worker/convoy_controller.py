@@ -9,30 +9,29 @@ trajectory without splitting lanes or triggering Nav2 teammate-costmap deadlocks
 import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
-TRAIL_SAMPLE_DIST: float = 0.04
-TRAIL_MAX_POINTS: int = 600
-LOOKAHEAD_DIST: float = 0.28
+TRAIL_SAMPLE_DIST: float = 0.05
+TRAIL_MAX_POINTS: int = 800
+LOOKAHEAD_DIST: float = 0.50
 
-SLOT_SPACING_TWO: float = 0.48
-SLOT_SPACING_THREE: float = 0.41
+SLOT_SPACING_TWO: float = 0.60
+SLOT_SPACING_THREE: float = 0.58
 
-MAX_LINEAR_VEL: float = 0.30
-MAX_ANGULAR_VEL: float = 1.45
-HEADING_DEADBAND: float = 0.06
-IN_PLACE_TURN_ANGLE: float = 1.15
+MAX_LINEAR_VEL: float = 0.48
+MAX_ANGULAR_VEL: float = 1.75
+HEADING_DEADBAND: float = 0.05
+IN_PLACE_TURN_ANGLE: float = 1.25
 
-PEER_FILTER_RADIUS: float = 0.25
+PEER_FILTER_RADIUS: float = 0.28
 PEER_HARD_STOP_DIST: float = 0.32
-PEER_SLOW_DIST: float = 0.44
-PEER_SIDE_REPULSE_DIST: float = 0.30
+PEER_SLOW_DIST: float = 0.46
+PEER_SIDE_REPULSE_DIST: float = 0.32
 
-LIDAR_OFFSET_X: float = -0.032
-LIDAR_STOP_DIST: float = 0.21
+LIDAR_OFFSET_X: float = 0.050
+LIDAR_STOP_DIST: float = 0.22
 LIDAR_REPULSE_DIST: float = 0.36
 
-DIRECT_DELIVERY_X: float = -3.15
-LEADER_DIRECT_CLEAR_X: float = -3.25
-FINAL_ARRIVAL_TOL: float = 0.26
+DIRECT_DELIVERY_RADIUS: float = 2.80
+FINAL_ARRIVAL_TOL: float = 0.30
 
 
 def wrap_angle(angle: float) -> float:
@@ -241,7 +240,7 @@ def desired_slot_distance(rank: int, coalition_size: int) -> float:
         return 0.0
     if coalition_size <= 2:
         return SLOT_SPACING_TWO * rank
-    return min(0.82, SLOT_SPACING_THREE * rank)
+    return SLOT_SPACING_THREE * rank
 
 
 def compute_leader_speed_limit(
@@ -252,32 +251,34 @@ def compute_leader_speed_limit(
 ) -> float:
     """Compute smooth Nav2 SpeedLimit (m/s) for the convoy leader.
 
-    Returns 0.0 (Nav2 convention for unlimited / default max_vel_x=0.30 m/s) when
-    cohesive or inside the delivery zone, and smoothly tapers down to 0.04-0.05 m/s
-    when followers lag around an obstacle—never cancelling Nav2 goals.
+    Returns 0.0 (Nav2 unlimited / full cruise speed) whenever the coalition stays within
+    its natural formation span (1.15m for 2-robot, 1.70m for 3-robot) so the leader pulls
+    away immediately at full speed instead of crawling during lineup, and tapers smoothly
+    to 0.20-0.22 m/s only if a follower falls far behind around a corner.
     """
     if not follower_poses or coalition_size < 2:
         return 0.0
 
     lx, ly = leader_pose
     gx, gy = delivery_goal
-    if lx <= -4.1 or math.hypot(lx - gx, ly - gy) <= 1.3:
+    if math.hypot(lx - gx, ly - gy) <= 2.2:
         return 0.0
 
     max_sep = max(math.hypot(lx - fx, ly - fy) for fx, fy in follower_poses)
 
     if coalition_size == 2:
-        s_full, s_crawl, v_crawl = 0.62, 0.92, 0.05
+        s_full, s_crawl, v_crawl = 1.15, 2.00, 0.22
     else:
-        s_full, s_crawl, v_crawl = 0.78, 0.98, 0.04
+        s_full, s_crawl, v_crawl = 1.70, 2.60, 0.20
 
     if max_sep <= s_full:
         return 0.0
     if max_sep >= s_crawl:
         return v_crawl
 
+    leader_cruise = 0.44
     ratio = (max_sep - s_full) / (s_crawl - s_full)
-    return round(MAX_LINEAR_VEL - ratio * (MAX_LINEAR_VEL - v_crawl), 3)
+    return round(leader_cruise - ratio * (leader_cruise - v_crawl), 3)
 
 
 def compute_follower_cmd(
@@ -304,15 +305,15 @@ def compute_follower_cmd(
     lx, ly = leader_pose
     dist_final = math.hypot(fx - mx, fy - my)
 
-    # Transition to direct final offset only west of all shelves (X <= -3.15)
+    # Transition to direct final offset once within open Home Base bay
     direct = is_direct_final or (
-        mx <= DIRECT_DELIVERY_X
-        and (lx <= LEADER_DIRECT_CLEAR_X or leader_in_delivery_zone or dist_final <= 2.4)
+        dist_final <= DIRECT_DELIVERY_RADIUS
+        and (leader_in_delivery_zone or math.hypot(lx - fx, ly - fy) <= DIRECT_DELIVERY_RADIUS)
     )
 
     if direct and (
         dist_final <= FINAL_ARRIVAL_TOL
-        or (leader_in_delivery_zone and mx <= -4.45 and abs(my) <= 1.35 and dist_final <= 0.45)
+        or (leader_in_delivery_zone and dist_final <= 0.48)
     ):
         return (0.0, 0.0, True, True)
 
@@ -320,7 +321,14 @@ def compute_follower_cmd(
 
     if direct:
         target_x, target_y = fx, fy
-        v_base = clamp(0.75 * dist_final, 0.08, 0.28)
+        v_base = clamp(0.85 * dist_final, 0.14, MAX_LINEAR_VEL)
+    elif rank >= 2 and trail.total_length() < 0.70 and predecessor_id in coalition_peer_poses:
+        # Clean rank-ordered lineup during initial pull-away: Rank 2 queues smoothly behind
+        # Rank 1 instead of racing Rank 1 for trail.points[0] inside the gather triangle.
+        pred_x, pred_y = coalition_peer_poses[predecessor_id]
+        target_x, target_y = pred_x, pred_y
+        pred_gap = math.hypot(pred_x - mx, pred_y - my) - SLOT_SPACING_THREE
+        v_base = clamp(max(trail.leader_speed, 0.18) + 0.85 * pred_gap, 0.0, MAX_LINEAR_VEL)
     else:
         s_from_leader, d_cross, target_x, target_y = trail.project_and_lookahead(
             mx, my, lookahead_dist=LOOKAHEAD_DIST
@@ -329,12 +337,12 @@ def compute_follower_cmd(
         if len(trail.points) < 2:
             s_gap = math.hypot(lx - mx, ly - my) - d_slot
         else:
-            s_gap = (s_from_leader + 0.35 * d_cross) - d_slot
+            s_gap = (s_from_leader + 0.30 * d_cross) - d_slot
 
         if s_gap <= 0.02 and trail.leader_speed < 0.02 and not leader_in_delivery_zone:
             v_base = 0.0
         else:
-            v_base = clamp(trail.leader_speed + 0.78 * s_gap, 0.0, MAX_LINEAR_VEL)
+            v_base = clamp(trail.leader_speed + 0.95 * s_gap, 0.0, MAX_LINEAR_VEL)
 
     alpha = wrap_angle(math.atan2(target_y - my, target_x - mx) - myaw)
 

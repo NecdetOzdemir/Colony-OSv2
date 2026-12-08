@@ -24,7 +24,8 @@ DEFAULT_STARTUP_TIMEOUT_SEC = 90.0
 
 ORPHAN_CLEANUP_PATTERN = (
     "ign gazebo|ros_gz_bridge|parameter_bridge|box_spawner|spawn_robots|"
-    "robot_state_publisher|queen_node|worker_node|nav2_|lifecycle_manager|tf_relay"
+    "robot_state_publisher|queen_node|worker_node|marvel_planner|"
+    "fog_of_war_mapper|depthimage_to_laserscan|nav2_|lifecycle_manager|tf_relay"
 )
 
 
@@ -257,6 +258,9 @@ def main() -> int:
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
     env["RCUTILS_LOGGING_BUFFERED_STREAM"] = "0"
+    env["ROS_LOCALHOST_ONLY"] = "1"
+    env["IGN_IP"] = "127.0.0.1"
+    env["GZ_IP"] = "127.0.0.1"
 
     def _signal_handler(signum, _frame):
         raise _SignalStop(f"Received signal {signum}")

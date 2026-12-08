@@ -12,6 +12,7 @@ from colony_queen.fcfs_allocator import FCFSAllocator
 from colony_queen.auction_allocator import AuctionAllocator
 
 AUCTION_RETRY_COOLDOWN: float = 2.0
+SPATIAL_DEDUP_RADIUS: float = 0.85
 
 
 class CoalitionManager:
@@ -20,10 +21,10 @@ class CoalitionManager:
     def __init__(
         self,
         allocator: Optional[FCFSAllocator] = None,
-        algorithm_mode: str = c.AlgorithmMode.FCFS,
+        algorithm_mode: str = c.ALGORITHM_MODE,
         auction_allocator: Optional[AuctionAllocator] = None,
     ):
-        self.algorithm_mode: str = (algorithm_mode or c.AlgorithmMode.FCFS).upper()
+        self.algorithm_mode: str = (algorithm_mode or c.ALGORITHM_MODE).upper()
         self.allocator = allocator or FCFSAllocator()
         self.auction_allocator = auction_allocator or AuctionAllocator()
 
@@ -62,13 +63,33 @@ class CoalitionManager:
         discovered_by: str,
         timestamp: Optional[float] = None
     ) -> Optional[dict]:
-        """Handle new box discovery event from a worker."""
+        """Handle new box discovery event from a worker with ID and spatial deduplication."""
         if box_id in self.pending_boxes or any(tc['box_id'] == box_id for tc in self.active_coalitions.values()):
             return None
         if any(tc['box_id'] == box_id for tc in self.completed_tasks):
             return None
         if self.auction_allocator.has_open_auction_for_box(box_id):
             return None
+
+        # Spatial deduplication for independent visual camera reports of the same physical box
+        for pb in self.pending_boxes.values():
+            if math.hypot(pb['x'] - x, pb['y'] - y) <= SPATIAL_DEDUP_RADIUS:
+                if (
+                    pb['discovered_by'] != discovered_by
+                    and discovered_by not in self._get_active_coalition_workers()
+                ):
+                    t_now = timestamp if timestamp is not None else time.time()
+                    self.worker_states[discovered_by] = c.WorkerState.WAITING
+                    ev = self._try_allocate_box(pb, t_now, allow_waiting_helpers=True)
+                    if ev:
+                        return ev
+                    return self.resolve_deadlock(t_now)
+                return None
+        for tc in self.active_coalitions.values():
+            bx = tc.get('current_box_x', tc.get('box_x', 999.0))
+            by = tc.get('current_box_y', tc.get('box_y', 999.0))
+            if math.hypot(bx - x, by - y) <= SPATIAL_DEDUP_RADIUS:
+                return None
 
         t_now = timestamp if timestamp is not None else time.time()
         box_info = {
@@ -186,6 +207,9 @@ class CoalitionManager:
                     all_at_gather = True
                     bx = coalition.get('box_x', targets[0][0])
                     by = coalition.get('box_y', targets[0][1])
+                    elapsed = t_now - coalition.get('start_time', t_now)
+                    target_tol = 0.95 if elapsed > 20.0 else (c.NAV2_GOAL_TOLERANCE + 0.45)
+                    box_tol = 1.25 if elapsed > 20.0 else 0.95
 
                     for idx, w in enumerate(assigned):
                         tx, ty = targets[idx]
@@ -193,8 +217,7 @@ class CoalitionManager:
                         dist_target = math.hypot(wx - tx, wy - ty)
                         dist_box = math.hypot(wx - bx, wy - by)
 
-                        # Arrived if either within target tolerance OR close to box (<= 0.85m)
-                        if dist_target > (c.NAV2_GOAL_TOLERANCE + 0.35) and dist_box > 0.85:
+                        if dist_target > target_tol and dist_box > box_tol:
                             all_at_gather = False
                             break
 
@@ -205,11 +228,10 @@ class CoalitionManager:
                             for j in range(i + 1, len(assigned)):
                                 p2 = self.worker_poses.get(assigned[j], (999.0, 999.0))
                                 max_pair = max(max_pair, math.hypot(p1[0] - p2[0], p1[1] - p2[1]))
-                        elapsed = t_now - coalition.get('start_time', t_now)
                         if req_robots >= 3:
-                            pair_limit = 1.65 if elapsed > 15.0 else 1.45
+                            pair_limit = 2.15 if elapsed > 20.0 else 1.85
                         else:
-                            pair_limit = 1.25 if elapsed > 15.0 else 1.05
+                            pair_limit = 1.85 if elapsed > 20.0 else 1.55
                         if max_pair > pair_limit:
                             all_at_gather = False
 
@@ -222,30 +244,23 @@ class CoalitionManager:
                         c.DELIVERY_GOAL[1],
                         len(assigned)
                     )
-                    # Order assigned workers unanimously front-to-back along delivery transit so
-                    # assigned[0] is always the convoy Leader and followers trail without crossover.
+                    # Order assigned workers unanimously front-to-back by distance to Home Base
                     bx = coalition.get('box_x', 0.0)
                     by = coalition.get('box_y', 0.0)
-                    corridor_y = float(min(c.CORRIDORS_Y, key=lambda cy: abs(cy - by)))
                     gx, gy = c.DELIVERY_GOAL
 
                     def _deliver_rem(wid: str) -> Tuple[float, str]:
                         wx, wy = self.worker_poses.get(wid, (bx, by))
-                        if wx > -2.15:
-                            rem = (wx - (-2.15)) + math.hypot(-2.15 - gx, corridor_y - gy)
-                        else:
-                            rem = math.hypot(wx - gx, wy - gy)
-                        return (rem, wid)
+                        return (math.hypot(wx - gx, wy - gy), wid)
 
                     if len(assigned) >= 2:
                         assigned = sorted(assigned, key=_deliver_rem)
                         coalition['assigned_workers'] = assigned
 
-                    # Align delivery fan-out slots with approach side (North vs South) so
-                    # Leader moves past the nearer slot and followers pull in cleanly behind it.
-                    if len(assigned) == 2 and corridor_y < 0.0:
+                    # Align delivery fan-out slots with approach side (North vs South)
+                    if len(assigned) == 2 and by < gy:
                         deliv_targets = [deliv_targets[1], deliv_targets[0]]
-                    elif len(assigned) == 3 and corridor_y < 0.0:
+                    elif len(assigned) == 3 and by < gy:
                         deliv_targets = [deliv_targets[1], deliv_targets[0], deliv_targets[2]]
 
                     coalition['targets'] = deliv_targets
@@ -266,16 +281,16 @@ class CoalitionManager:
                 else:
                     all_at_deliver = True
                     gx, gy = c.DELIVERY_GOAL
+                    zone_r = c.DELIVERY_COMPLETE_RADIUS
 
-                    # 1. Box-Aware Check: box must be transported into delivery zone (X <= -4.0m or dist <= 2.5m)
+                    # 1. Box-Aware Check: box must be transported inside Home Base radius
                     bx = coalition.get('current_box_x', coalition.get('box_x', 999.0))
                     by = coalition.get('current_box_y', coalition.get('box_y', 999.0))
                     dist_box_goal = math.hypot(bx - gx, by - gy)
-                    in_delivery_zone = (bx <= -4.0 and abs(by) <= 2.8) or (dist_box_goal <= 2.50)
-                    if not in_delivery_zone:
+                    if dist_box_goal > zone_r:
                         all_at_deliver = False
 
-                    # 2. Worker check: Workers physically present at target or inside delivery zone
+                    # 2. Worker check: Workers physically present at target or inside Home Base
                     if all_at_deliver:
                         arrived_count = 0
                         all_near_zone = True
@@ -285,10 +300,9 @@ class CoalitionManager:
                             dist_target = math.hypot(wx - tx, wy - ty)
                             dist_goal = math.hypot(wx - gx, wy - gy)
 
-                            worker_in_zone = (wx <= -3.6 and abs(wy) <= 2.8) or (dist_goal <= 2.50)
-                            if dist_target <= (c.NAV2_GOAL_TOLERANCE + 0.65) or worker_in_zone:
+                            if dist_target <= (c.NAV2_GOAL_TOLERANCE + 0.65) or dist_goal <= zone_r:
                                 arrived_count += 1
-                            if req_robots >= 2 and not (wx <= -3.0 or dist_goal <= 3.20):
+                            if req_robots >= 2 and dist_goal > (zone_r + 0.9):
                                 all_near_zone = False
 
                         min_required = max(1, req_robots - 1)
@@ -507,19 +521,21 @@ class CoalitionManager:
             if st == c.WorkerState.WAITING and w not in active_workers and w not in auction_finders
         ]
 
-        if len(free_workers) > 0 or len(waiting_workers) < 2:
-            return None
-
-        if not self.priority_queue:
+        if len(waiting_workers) < 2 or not self.priority_queue:
             return None
 
         # Sort priority queue
         self._sort_priority_queue()
 
-        # Pick the highest priority box
+        # Pick the highest priority box that cannot be satisfied by free workers alone
         for box_id in list(self.priority_queue):
             box_info = self.pending_boxes.get(box_id)
             if not box_info:
+                continue
+            needed_helpers = max(0, int(box_info['required_robots']) - 1)
+            if len(free_workers) > 0 and len(free_workers) >= needed_helpers:
+                continue
+            if (len(free_workers) + len(waiting_workers) - 1) < needed_helpers:
                 continue
             retry_at = self._auction_retry_after.get(box_id, 0.0)
             if timestamp < retry_at:
