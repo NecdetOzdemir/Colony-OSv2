@@ -65,6 +65,7 @@ Colony-OSv2/
 ├── scripts/
 │   ├── download_marvel_weights.sh     # Downloads base MIT MARVEL checkpoint (59 MB)
 │   ├── ml_exploration_benchmark.py    # 120-deg FoV multi-robot exploration simulator & benchmark
+│   ├── screen_recorder.py             # Timed X11 video & snapshot recorder for verification
 │   └── train_and_compare_marvel.py    # Warehouse fine-tuning & bootstrap evaluation pipeline
 ├── src/
 │   ├── colony_bringup/                # Master launch files & loopback FastDDS SHM+UDP profile

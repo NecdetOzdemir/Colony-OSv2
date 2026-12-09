@@ -2,7 +2,7 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OUTPUT_DIR="${OUTPUT_DIR:-$SCRIPT_DIR/.agent_vision/verification}"
+OUTPUT_DIR="${OUTPUT_DIR:-$SCRIPT_DIR/verification_output}"
 SNAPSHOT_DIR="$OUTPUT_DIR/snapshots"
 VIDEO_PATH="$OUTPUT_DIR/colony_verified_final.mp4"
 SIM_LOG="$OUTPUT_DIR/colony_simulation.log"
@@ -111,7 +111,7 @@ SIM_PID=$!
 echo "📡 Simulation PID: $SIM_PID (logging to $SIM_LOG)"
 
 echo "🎥 Launching screen recorder (${DURATION}s)..."
-python3 "$SCRIPT_DIR/.agents/skills/visual-verification-loop/scripts/screen_recorder.py" \
+python3 "$SCRIPT_DIR/scripts/screen_recorder.py" \
     --duration "$DURATION" \
     --interval "$INTERVAL" \
     --fps "$FPS" \

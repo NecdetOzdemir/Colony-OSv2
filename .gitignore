@@ -2,13 +2,17 @@
 build/
 install/
 log/
+.colcon/
 
-# Python Cache & Bytecode
+# Python Environments, Cache & Bytecode
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
 *.egg-info/
+.venv/
+venv/
+env/
 .pytest_cache/
 .coverage
 htmlcov/
@@ -21,11 +25,23 @@ htmlcov/
 *.swp
 *~
 
-# Simulation Media & Temporary Agent Vision
+# AI / Agent Tooling & Local Scratch
+.agents/
 .agent_vision/
+.gemini/
+.claude/
+.cursor/
+
+# Simulation Media, Recordings & Experiment Outputs
+results/
+verification_output/
 *.mp4
+*.avi
 *.bag
+*.db3
+*.mcap
 *.log
+*.tmp
 
 # Pretrained MARVEL Weights (59 MB base weights downloaded via scripts/download_marvel_weights.sh;
 # 6 MB warehouse fine-tuned weights are tracked for out-of-the-box execution)

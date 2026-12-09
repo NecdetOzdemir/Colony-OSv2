@@ -41,7 +41,6 @@ def resolve_default_checkpoint_path() -> str:
     here = os.path.dirname(os.path.realpath(__file__))
     for fname in filenames:
         candidates.append(os.path.abspath(os.path.join(here, '..', '..', 'models', fname)))
-        candidates.append(os.path.join('/home/necdet/Colony-OSv2/src/colony_worker/models', fname))
 
     for path in candidates:
         if os.path.isfile(path) and os.path.getsize(path) > 1024:

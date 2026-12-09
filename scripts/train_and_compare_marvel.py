@@ -56,7 +56,7 @@ from ml_exploration_benchmark import (  # noqa: E402
 
 PRETRAINED_CKPT = os.path.join(REPO_ROOT, 'src', 'colony_worker', 'models', 'marvel_checkpoint.pth')
 FINETUNED_CKPT = os.path.join(REPO_ROOT, 'src', 'colony_worker', 'models', 'marvel_finetuned.pth')
-ARTIFACT_DIR = '/home/necdet/.gemini/antigravity/brain/71b1f5ab-1092-4316-ab9a-f3fba637beee'
+ARTIFACT_DIR = os.environ.get('COLONY_ARTIFACT_DIR', os.path.join(REPO_ROOT, 'results', 'marvel_benchmark'))
 
 
 def evaluate_planner_on_arena(

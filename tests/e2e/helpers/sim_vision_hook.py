@@ -13,7 +13,10 @@ from PIL import Image
 
 
 SIM_VISION_SCRIPT = Path(
-    "/home/necdet/.gemini/config/skills/sim-vision/scripts/record_sim.py"
+    os.environ.get(
+        "SIM_VISION_SCRIPT",
+        str(Path.home() / ".gemini/config/skills/sim-vision/scripts/record_sim.py"),
+    )
 )
 IDE_EXCLUDES = ("Antigravity IDE", "Colony-OSv2 -", "Visual Studio Code")
 SIM_TITLE_KEYWORDS = ("gazebo", "gz ", "ignition", "rviz")
