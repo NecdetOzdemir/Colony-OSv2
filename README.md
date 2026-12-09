@@ -11,7 +11,7 @@
 
 **Colony-OSv2** is an advanced multi-robot task allocation (MRTA), dynamic coalition formation, and cooperative unknown-environment exploration architecture built on **ROS 2 Humble Hawksbill**, **Gazebo Fortress (Ignition Gazebo 6)**, and **Nav2**.
 
-Three autonomous **TurtleBot3 Burger** mobile robots equipped with **120° forward-facing RGB-D cameras** start with **zero prior knowledge** of the warehouse layout inside a **36 m × 24 m 23-wall dead-end labyrinth**. Together they build a live **AMCL-free shared Fog-of-War `/map`**, coordinate non-overlapping exploration via a **thin 3D↔2D adapter over MARVEL (ICRA 2025) `PolicyNet`**, discover payload boxes using FoV + wall line-of-sight + `/map` visibility gating, allocate multi-robot transport coalitions through a hierarchical **Queen-Worker** market auction (`AUCTION` or `FCFS`), carry heavy payloads in **Leader-Follower Pure-Pursuit convoys**, and autonomously **return home and park** once global exploration finishes — without knowing how many boxes exist in the arena.
+Three autonomous **TurtleBot3 Burger** mobile robots equipped with **120° forward-facing RGB-D cameras** start with **zero prior knowledge** of the warehouse layout inside a **36 m × 24 m 23-wall dead-end labyrinth**. Together they build a **live shared Fog-of-War `/map`**, coordinate non-overlapping exploration via a **thin 3D↔2D adapter over MARVEL (ICRA 2025) `PolicyNet`**, discover payload boxes using FoV + wall line-of-sight + `/map` visibility gating, allocate multi-robot transport coalitions through a hierarchical **Queen-Worker** market auction (`AUCTION` or `FCFS`), carry heavy payloads in **Leader-Follower Pure-Pursuit convoys**, and autonomously **return home and park** once global exploration finishes — without knowing how many boxes exist in the arena.
 
 ---
 
@@ -30,7 +30,7 @@ flowchart LR
     end
 
     subgraph WORKERS["Autonomous Workers (worker_1..3)"]
-        NAV["Namespaced Nav2 (AMCL-Free, NavfnPlanner + RPP)"]
+        NAV["Namespaced Nav2 (NavfnPlanner + RPP)"]
         DET["CameraBoxDetector (120-deg FOV, 3.0m, /map Gate) & MarvelExplorer"]
         CONV["Leader-Follower Convoy & RETURN_HOME Park"]
     end
@@ -73,7 +73,7 @@ Colony-OSv2/
 │   ├── colony_description/            # 23-wall SDF generator, Burger RGB-D model, box spawners & maps
 │   ├── colony_interfaces/             # Custom ROS 2 msgs (BoxDiscovery, WorkerStatus, BidRequest/Response, TaskAssignment)
 │   ├── colony_logger/                 # Experiment metrics & CSV analysis package
-│   ├── colony_navigation/             # AMCL-free multi-robot Nav2 configs, RViz2 config & fog_of_war_mapper.py
+│   ├── colony_navigation/             # Multi-robot Nav2 configs (NavfnPlanner + RPP), RViz2 config & fog_of_war_mapper.py
 │   ├── colony_queen/                  # Queen coordinator: FCFS & AUCTION allocators, coalition manager, 20 Hz transport
 │   └── colony_worker/                 # Workers, camera_box_detector.py, marvel_explorer.py, convoy_controller.py, marvel/ & models/
 ├── tests/
@@ -92,15 +92,15 @@ Colony-OSv2/
 - **Graph-Aligned Geometry:** Walls are centered on odd coordinates so `2.0 m`-spaced MARVEL graph nodes at even coordinates stay cleanly unobstructed across all corridors and rooms (`186` unobstructed nodes; single connected component even at `0.50 m` inflation; minimum passage width `≥ 2.7 m`).
 - **Home Base & Payload Spawning:** Western Delivery Zone at `(-16.0, 0.0)` (goal `(-15.0, 0.0)`) with a `4.5 m` box-spawn exclusion zone, worker start bays at `(-14.0, +2.0 / 0.0 / -2.0)`, and `10` randomized payload boxes (`4× 5 kg Light`, `4× 15 kg Medium`, `2× 30 kg Heavy`).
 
-### 2. 120° RGB-D Camera Perception & AMCL-Free Fog-of-War (`colony_navigation`, `colony_worker`)
-- **AMCL-Free Live SLAM-Style Fog-of-War (`fog_of_war_mapper.py`):** Each TurtleBot3 Burger carries a forward-facing **120° horizontal FoV RGB-D camera** (`320×240`, `8 Hz`, `0.15–5.0 m` depth range). `fog_of_war_mapper.py` raycasts all 3 robots' depth observations against exact odometry into a single shared **`368 × 248` (`0.10 m/cell`) OccupancyGrid `/map`** (`TRANSIENT_LOCAL`), while `depthimage_to_laserscan` feeds Nav2 local costmaps for reactive obstacle avoidance.
-- **Constrained-FoV Box Detection (`camera_box_detector.py`):** Only active `EXPLORING` (or `RETURN_HOME`) workers detect boxes within `DETECTION_RADIUS = 3.0 m` inside their `120°` horizontal camera cone, verified by both geometric wall line-of-sight and `/map` revealed-cell gating (`FREE`/`OCCUPIED` check so boxes behind unexplored fog or walls are never prematurely leaked).
+### 2. 120° RGB-D Camera Perception & Live Fog-of-War Mapping (`colony_navigation`, `colony_worker`)
+- **Live Shared Fog-of-War (`fog_of_war_mapper.py`):** Each TurtleBot3 Burger carries a forward-facing **120° horizontal FoV RGB-D camera** (`320×240`, `8 Hz`, `0.15–5.0 m` depth range). `fog_of_war_mapper.py` raycasts all 3 robots' depth observations against exact odometry into a single shared **`368 × 248` (`0.10 m/cell`) OccupancyGrid `/map`** (`TRANSIENT_LOCAL`), while `depthimage_to_laserscan` feeds Nav2 local costmaps for reactive obstacle avoidance.
+- **Constrained-FoV Box Detection (`camera_box_detector.py`):** Only active `EXPLORING` (or `RETURN_HOME`) workers detect boxes within `DETECTION_RADIUS = 3.0 m` inside their `120°` horizontal camera cone, verified by both geometric wall line-of-sight and `/map` revealed-cell gating (`FREE`/`OCCUPIED` check so boxes behind unexplored fog or walls are not prematurely leaked).
 
 ### 3. MARVEL (ICRA 2025) Cooperative Exploration via Thin 3D↔2D Adapter (`colony_worker/marvel`)
 - **Thin 3D↔2D Domain Adapter (`graph_manager.py`, `marvel_planner_node.py`):** Translates the live 3D Gazebo/Nav2 worker poses, robot yaw angles, and 2D Fog-of-War `/map` into the scaled 2D representation expected by the MIT-licensed MARVEL (ICRA 2025) graph-attention `PolicyNet` (`model.py`, `MARVEL_SCALE = 2.0`), then projects selected 2D waypoints and viewing headings back into `36×24 m` Nav2 world goals (`/marvel/goal_worker_{1..3}`).
-- **Anti-Ping-Pong & Multi-Robot Deconfliction:**
-  - Distance-proportional commit timeout `max(14.0, 6.0 + d / 0.25)` paired with an `8.0 s` true-progress stall detector so robots do not reverse mid-corridor before reaching a frontier.
-  - Visited-only taboo memory (`_visited_history`), `30 s` oscillation branch lock (`branch_lock`), and `avoid_nodes_world` / `committed_targets_world` exclusions so unreached targets are never prematurely banned.
+- **Trajectory Commitment & Multi-Robot Deconfliction:**
+  - Distance-proportional commit timeout `max(14.0, 6.0 + d / 0.25)` paired with an `8.0 s` true-progress stall detector keeps robots committed along long corridors until reaching a frontier.
+  - Visited-only taboo memory (`_visited_history`), `30 s` oscillation branch lock (`branch_lock`), and `avoid_nodes_world` / `committed_targets_world` exclusions keep navigation focused without banning unreached targets.
   - Active-peer target (`radius_scale=0.85`) and current-pose (`radius_scale=0.65`) utility discounting plus atomic `_sweeping_goal` snapshots in `marvel_explorer.py` (`dist < 0.45 m` physical completion invariant).
 
 #### 📊 MARVEL Benchmark Comparison (36 m × 24 m 23-Wall Labyrinth)
@@ -124,7 +124,7 @@ Evaluated via `scripts/ml_exploration_benchmark.py` and `scripts/train_and_compa
 
 ### 5. Colony Queen, Coalition Management & Leader-Follower Convoy (`colony_queen`, `colony_worker`)
 - **Dual Allocation (`FCFS` & `AUCTION`):** In `AUCTION` mode, Queen gathers real Nav2 `ComputePathToPose` path costs (`AUCTION_TIMEOUT = 1.0 s`) to form size-matched coalitions (`Light 5 kg → 1`, `Medium 15 kg → 2`, `Heavy 30 kg → 3`).
-- **Hardened Multi-Robot GATHER & K2 Deadlock Resolution (`coalition_manager.py`):** Includes K2 preemption when all workers stall on competing multi-robot boxes (including 2-`WAITING` + 1-`EXPLORING` Box-3 freezes), `>= 0.72 m` smart gather teammate spacing, `0.30 m` GATHER destination arrival gating with progressive `> 20 s` radius relaxation (`0.95 / 1.25 m`), and `20 Hz` multi-pass wall-safe `SmoothBoxCarrier`.
+- **Multi-Robot GATHER & K2 Deadlock Resolution (`coalition_manager.py`):** Includes K2 preemption when all workers stall on competing multi-robot boxes (including 2-`WAITING` + 1-`EXPLORING` Box-3 stalls), `>= 0.72 m` smart gather teammate spacing, `0.30 m` GATHER destination arrival gating with progressive `> 20 s` radius relaxation (`0.95 / 1.25 m`), and `20 Hz` multi-pass wall-safe `SmoothBoxCarrier`.
 - **Leader-Follower Trail Convoy (`convoy_controller.py`):** During shared `DELIVER`, the Leader navigates via `NavfnPlanner` + `RegulatedPurePursuitController` (RPP) with proportional `SpeedLimit` pacing while followers track the Leader's recorded trajectory via Pure-Pursuit and teammate-aware obstacle shielding.
 
 ### 6. Localhost (`127.0.0.1`) Middleware Isolation (`colony_bringup`)
@@ -183,12 +183,7 @@ Automatically chooses a fresh random box layout per run (override with `random_s
 ```bash
 ./run_gui.sh algorithm_mode:=AUCTION
 ```
-*(Or `./run_gui.sh algorithm_mode:=FCFS random_seed:=1`)*
-
-To override the MARVEL checkpoint explicitly via ROS launch/CLI:
-```bash
-ros2 launch colony_bringup system.launch.py headless:=false use_rviz:=true checkpoint_path:=/path/to/model.pth
-```
+*(Or `./run_gui.sh algorithm_mode:=FCFS random_seed:=1`; `marvel_planner_node` exposes a `checkpoint_path` ROS parameter if you want to load custom weights.)*
 
 ### 2. Run Headless 10-Box Benchmark
 ```bash
@@ -214,7 +209,7 @@ python3 -m pytest src/colony_*/test -q
 python3 -m pytest -c tests/e2e/pytest.ini -m static_contract -q
 
 # Code style check
-ament_flake8 --linelength 120 --exclude src/colony_worker/colony_worker/marvel/model.py -- src tests scripts/ml_exploration_benchmark.py scripts/train_and_compare_marvel.py
+ament_flake8 --linelength 120 --exclude src/colony_worker/colony_worker/marvel/model.py -- src tests scripts/ml_exploration_benchmark.py scripts/train_and_compare_marvel.py scripts/screen_recorder.py
 ```
 
 ---
@@ -223,12 +218,12 @@ ament_flake8 --linelength 120 --exclude src/colony_worker/colony_worker/marvel/m
 
 **Colony-OSv2**, **ROS 2 Humble** ve **Gazebo Fortress** üzerinde çalışan; **Kraliçe–İşçi (Queen–Worker)** tabanlı çoklu robot görev paylaşımı, dinamik koalisyon oluşturma ve öğrenmeye dayalı işbirlikçi keşif mimarisidir.
 
-### Yeni Nesil Mimari Özellikleri
-- **36 m × 24 m 23 Duvarlı MARVEL Çıkmaz Sokak Labirenti:** Önceki `15×10 m` 4 raflı yapı yerine; kör odalar, tek girişli çıkmazlar, U/T kavşaklar ve `≥ 2.7 m` koridorlardan oluşan `864 m²` labirent arenası (`X ∈ [-18, 18]`, `Y ∈ [-12, 12]`).
-- **120° RGB-D Kamera & AMCL'siz Canlı Savaş Sisi (`/map`):** 360° LiDAR ve hazır harita + AMCL kaldırılarak; robotların yalnızca önlerindeki `120°` görüş konisiyle gerçek zamanlı harita açtığı `fog_of_war_mapper.py` (`368 × 248` ortak `/map`) ve `/map` + duvar görüş hattı kapılı `CameraBoxDetector` (`DETECTION_RADIUS = 3.0 m`) geliştirildi.
-- **İnce 3D↔2D Dönüştürücü ile MARVEL (ICRA 2025) İşbirlikçi Keşif:** 3B Gazebo/Nav2 dünyasını `MARVEL_SCALE = 2.0` ölçeğinde 2B grafik temsiline çevirip `PolicyNet` çıktısını geri Nav2 hedeflerine dönüştüren adaptör katmanı; mesafeye orantılı kilit süresi, duraksama dedektörü, yalnız ziyaret edilmiş düğüm tabusu, `30 sn` dal kilidi ve aktif ekip arkadaşı fayda düşürmesiyle zikzak/donma hatalarını ortadan kaldırır.
-- **Sıyrık Frontier Budaması & Kutu Sayısından Bağımsız Üsse Dönüş (`/exploration_complete`):** Duvar dibindeki 1–2 hücrelik mikro frontier sıyrıkları filtrelenir; `ExplorationCompletionTracker`, toplam kutu sayısını (`TOTAL_BOX_COUNT`) hiç bilmeden harita doygunluğunu algılayıp `/exploration_complete` yayınlar ve robotlar `RETURN_HOME` fazıyla başlangıç noktalarına park eder.
-- **Yerel Arayüz (`127.0.0.1`) İzolasyonu & Gelişmiş Koalisyon Yönetimi:** FastDDS `127.0.0.1` whitelist + `ROS_LOCALHOST_ONLY=1` ile Wi-Fi multicast kaynaklı donmalar engellenir; K2 deadlock çözümü, `≥ 0.72 m` akıllı yaklaşma ofsetleri, 20 Hz duvar-güvenli taşıma ve Lider–Takipçi konvoyu ile `106` otomatik testten tam puan (`61` birim + `45` statik kontrat) alınmıştır.
+### Temel Özellikler
+- **36 m × 24 m 23 Duvarlı Labirent Arenası:** Kör odalar, tek girişli çıkmazlar, U/T kavşaklar ve `≥ 2.7 m` koridorlardan oluşan `864 m²` labirent arenası (`X ∈ [-18, 18]`, `Y ∈ [-12, 12]`).
+- **120° RGB-D Kamera & Canlı Savaş Sisi Haritalama (`/map`):** 3 robotun `120°` derinlik kameralarından gerçek zamanlı üretilen ortak `368 × 248` `/map` OccupancyGrid haritası (`fog_of_war_mapper.py`), `depthimage_to_laserscan` yerel engel sakınması ve `/map` + duvar görüş hattı doğrulamalı `CameraBoxDetector` (`DETECTION_RADIUS = 3.0 m`).
+- **MARVEL (ICRA 2025) İşbirlikçi Keşif & 3D↔2D Adaptör:** 3B Gazebo/Nav2 durumunu `MARVEL_SCALE = 2.0` ölçeğinde 2B grafik temsiline çevirip `PolicyNet` (`marvel_finetuned.pth`) çıktısını geri Nav2 hedeflerine aktaran adaptör; mesafeye orantılı hedef kilidi, duraksama dedektörü, ziyaret tabusu, `30 sn` dal kilidi ve ekip arkadaşı fayda düşürmesiyle çakışmasız keşif sağlar.
+- **Mikro Frontier Budaması & Kutu Sayısından Bağımsız Üsse Dönüş (`/exploration_complete`):** Duvar dibindeki 1–2 hücrelik mikro frontier sıyrıklarını filtreler; `ExplorationCompletionTracker` toplam kutu sayısını bilmeden keşif doygunluğunu algılayıp `/exploration_complete` yayınlar ve robotlar `RETURN_HOME` fazıyla başlangıç noktalarına park eder.
+- **Kraliçe–İşçi Koalisyon Yönetimi, Konvoy Taşımacılığı & Yerel Ağ İzolasyonu:** `FCFS` / `AUCTION` görev dağıtımı, K2 kilitlenme çözümü, `≥ 0.72 m` yaklaşma ofsetleri, 20 Hz duvar-güvenli taşıma, Lider–Takipçi Pure-Pursuit konvoyu, `127.0.0.1` FastDDS localhost izolasyonu ve `106` otomatik test (`61` birim + `45` statik kontrat).
 
 ---
 
