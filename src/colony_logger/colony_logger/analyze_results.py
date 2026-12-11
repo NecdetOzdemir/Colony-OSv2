@@ -411,7 +411,7 @@ def _plot_fig1_task_metrics(tasks_df: pd.DataFrame, out_path: str) -> None:
                 fontweight='bold',
             )
 
-    fig.suptitle('Colony-OSv2 Task Performance Comparison (Mean ± Std)', fontsize=13, fontweight='bold')
+    fig.suptitle('Colony-OS Task Performance Comparison (Mean ± Std)', fontsize=13, fontweight='bold')
     fig.tight_layout(rect=[0, 0.02, 1, 0.95])
     fig.savefig(out_path, dpi=300)
     plt.close(fig)
