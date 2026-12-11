@@ -11,6 +11,7 @@
   <depend>colony_interfaces</depend>
   <depend>colony_config</depend>
   <depend>nav_msgs</depend>
+  <depend>std_msgs</depend>
 
   <test_depend>pytest</test_depend>
 

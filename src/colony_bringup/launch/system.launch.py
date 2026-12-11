@@ -19,6 +19,7 @@ from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def _active_fastdds_shm_bases():
@@ -88,6 +89,9 @@ def generate_launch_description():
     use_rviz = LaunchConfiguration('use_rviz')
     algorithm_mode = LaunchConfiguration('algorithm_mode')
     enable_queen = LaunchConfiguration('queen')
+    enable_logger = LaunchConfiguration('enable_logger')
+    run_id = LaunchConfiguration('run_id')
+    results_dir = LaunchConfiguration('results_dir')
 
     # 1. Navigation + Gazebo simulation + RViz
     navigation_launch = IncludeLaunchDescription(
@@ -149,6 +153,26 @@ def generate_launch_description():
         actions=[queen_node],
     )
 
+    # 5. Experiment Metrics Logger Node (delayed by 13s, active when enable_logger:=true)
+    logger_node = Node(
+        package='colony_logger',
+        executable='logger_node',
+        name='logger_node',
+        output='screen',
+        parameters=[{
+            'run_id': ParameterValue(run_id, value_type=str),
+            'algorithm_mode': ParameterValue(algorithm_mode, value_type=str),
+            'random_seed': ParameterValue(random_seed, value_type=int),
+            'output_dir': ParameterValue(results_dir, value_type=str),
+            'use_sim_time': True,
+        }],
+        condition=IfCondition(enable_logger),
+    )
+    delayed_logger = TimerAction(
+        period=13.0,
+        actions=[logger_node],
+    )
+
     return LaunchDescription([
         set_fastdds,
         set_localhost_only,
@@ -184,8 +208,24 @@ def generate_launch_description():
             default_value='true',
             description='Remove stale FastDDS shared memory files owned by current user',
         ),
+        DeclareLaunchArgument(
+            'enable_logger',
+            default_value='false',
+            description='Enable colony_logger metrics recording node',
+        ),
+        DeclareLaunchArgument(
+            'run_id',
+            default_value='',
+            description='Optional explicit run identifier for logger CSV/JSON output',
+        ),
+        DeclareLaunchArgument(
+            'results_dir',
+            default_value='results',
+            description='Output directory for colony_logger experiment files',
+        ),
         OpaqueFunction(function=_configure_runtime),
         navigation_launch,
+        delayed_logger,
         delayed_marvel,
         delayed_workers,
         delayed_queen,

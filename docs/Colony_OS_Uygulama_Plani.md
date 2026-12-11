@@ -1,9 +1,9 @@
-# COLONY-OS — Uygulama Planı (v2.0 — MARVEL × Colony-OSv2)
+# COLONY-OS — Uygulama Planı (v2.1 — MARVEL × Colony-OSv2 + Faz 6–7)
 
 Proje: Kraliçe-İşçi modeline dayalı çok robotlu görev yönetimi
 Kaynak: "COLONY-OS: Master Mühendislik Şartnamesi ve AI Çalışma Planı" + Colony_OS_Project_Plan.docx
-Durum: FAZ 5C TAMAMLANDI & DOĞRULANDI ✅ (Faz 1, 2A, 2B, 3, 4, 5A, 5B ve 5C doğrulandı. Sıradaki: FAZ 6–7 Logger ve Karşılaştırma Analizi).
-Tarih: 8 Aralık 2026 (Son Güncelleme)
+Durum: FAZ 6–7 ALTYAPISI TAMAMLANDI ✅ (Faz 1–5C ve Faz 6–7 `colony_logger` + deney/grafik otomasyonu hazır).
+Tarih: 9 Aralık 2026 (Son Güncelleme)
 
 ## 0. Nasıl İlerleyeceğiz
 
@@ -294,43 +294,47 @@ Kabul kriteri: Her açık artırmada en düşük cost_distance değerine sahip r
 - `ament_flake8`: `0` stil hatası.
 - `pytest`: `61/61` birim testi + `45/45` statik kontrat E2E testi = `106/106` test geçti; başsız (headless) canlı Gazebo testlerinde `0` `Network is unreachable`, `0` Nav2 planlama hatası ve sorunsuz `/exploration_complete` tetiklemesi doğrulandı.
 
-## 10. FAZ 6 ve 7 — Logger ve Karşılaştırma Analizi
+## 10. FAZ 6 ve 7 — Logger, Deney Matrisi ve Tez Analizi
 
-### Görev 6.1 — logger_node.py
+### Görev 6.1 — `metrics_tracker.py` & `logger_node.py`
 
-CSV sütunları (birebir bu sırada):
-run_id, algorithm_mode, task_id, box_id, box_type, assigned_workers, discovery_time_sec, gather_complete_time_sec, delivery_complete_time_sec, total_task_duration_sec, coalition_wait_time_sec, total_distance_traveled_m, decision_time_ms
+Mevcut ROS 2 mesaj şeması korunarak (`/box_discovered`, `/bid_request`, `/task_assignment`, `/box_completed`, `/worker_status`, `/worker_k/odom`, `/map`, `/exploration_complete`), her koşu için **13 sütunlu görev CSV'si** (`results/<run_id>.csv`) ve **MARVEL keşif / filo özet JSON'ı** (`results/<run_id>_summary.json`) üretilir.
+
+CSV sütunları (`c.CSV_COLUMNS`, birebir bu sırada):
+`run_id, algorithm_mode, task_id, box_id, box_type, assigned_workers, discovery_time_sec, gather_complete_time_sec, delivery_complete_time_sec, total_task_duration_sec, coalition_wait_time_sec, total_distance_traveled_m, decision_time_ms`
 
 | Sütun | Kaynak / Tanım (K4) |
 | --- | --- |
-| discovery_time_sec | /box_discovered alındığı sim zamanı |
-| decision_time_ms | **Saf algoritma karar süresi:** Kraliçe'nin kutuyu ele aldığı an (FCFS'de hemen, Auction'da BidRequest attığı an) ile TaskAssignment yayınladığı an arası. Kuyrukta bekleme süresi buraya **DAHİL DEĞİLDİR** (o süre coalition_wait_time_sec içinde görülür). |
-| gather_complete_time_sec | phase=DELIVER /task_assignment yayın zamanı |
-| delivery_complete_time_sec | DELIVER sonrası tüm atanan işçilerin IDLE olduğu an |
-| total_task_duration_sec | delivery_complete - discovery |
-| coalition_wait_time_sec | gather_complete - discovery (bulan robotun yardımcıları bekleme süresi; Box-1 için ≈ 0) |
-| total_distance_traveled_m | Görevdeki işçilerin ilk GATHER'dan teslimata kadar /worker_k/odom ile kat ettiği toplam yol |
-| assigned_workers | Noktalı virgülle ayrılmış liste (ör. worker_1;worker_3) |
+| discovery_time_sec | `/box_discovered` alındığı sim zamanı |
+| decision_time_ms | **Saf algoritma karar süresi:** Kraliçe'nin kutuyu ele aldığı an (`FCFS`'de hemen `<= 2.0 s`, `Auction`'da `BidRequest` anı) ile `TaskAssignment` arası. Kuyruk beklemesi **DAHİL DEĞİLDİR** (`coalition_wait_time_sec` içinde ölçülür). |
+| gather_complete_time_sec | `Box-2/3` için `phase=DELIVER` `TaskAssignment` zamanı (`Box-1` için `discovery_time_sec`) |
+| delivery_complete_time_sec | `/box_completed` yayınlandığı teslimat tamamlanma zamanı |
+| total_task_duration_sec | `delivery_complete_time_sec - discovery_time_sec` |
+| coalition_wait_time_sec | `gather_complete_time_sec - discovery_time_sec` (`Box-1` için `0.0`) |
+| total_distance_traveled_m | Atanan işçilerin görev boyunca `/worker_k/odom` toplam yolu (K2 preemption uyumlu) |
+| assigned_workers | Noktalı virgülle ayrılmış liste (ör. `worker_1;worker_3`) |
 
-Not: Box-1 görevlerinde GATHER atlanır; gather_complete = discovery kabul edilir.
+Ek olarak `<run_id>_summary.json`; toplam görev süresi (`mission_makespan_sec`), filo mesafesi, `%50/75/85/90/95` Savaş Sisi (`/map`) kaplama eşik zamanları, `/exploration_complete` ve `ALL_PARKED_HOME` zamanları, işçi durum süre dağılımları (`EXPLORING / BUSY / WAITING / IDLE`) ve kesin Deadhead Ratio için kutu koordinatlarını kaydeder.
 
-### Görev 7.1 — analyze_results.py
+### Görev 7.1 — `run_experiments.sh` & `analyze_results.py`
 
-- results/ altındaki 5×FCFS ve 5×AUCTION CSV dosyalarını okur (pandas)
-- Her metrik için ortalama ± standart sapma tablosu, kutu tipine göre kırılım
-- **Türetilmiş metrik — Faydasız Yol Oranı (Deadhead Ratio):** Her görev için (total_distance_traveled_m − kutu→teslimat düz çizgi mesafesi × koalisyon üye sayısı) / total_distance_traveled_m. Bu oran ne kadar düşükse robot o kadar verimli yol izlemiş demektir. Auction'ın FCFS'ye göre asıl farkının burada ortaya çıkması beklenir.
-- Grafikler (matplotlib): görev süresi, bekleme süresi, mesafe, karar süresi, throughput (görev/dk), **deadhead ratio (box tipine göre)**
-- Eşleştirilmiş karşılaştırma (aynı seed, K6)
-- Deney betiği: run_experiments.sh (seed 1–5 × 2 mod, otomatik koşu sonu)
+- **`run_experiments.sh` (`scripts/run_experiments.py`):** Varsayılan **5 eşleştirilmiş seed (`1–5`) × 2 mod (`FCFS`, `AUCTION`) = 10 koşu**yu `enable_logger:=true` ile başsız çalıştırır ve bitince analizi otomatik tetikler.
+- **Türetilmiş metrik — Faydasız Yol Oranı (Deadhead Ratio):** `(total_distance_traveled_m − kutu→teslimat_düz_çizgi × koalisyon_üyesi) / total_distance_traveled_m`.
+- **İstatistik & Rapor (`thesis_report_summary.md`, `summary_metrics.csv`, `box_type_breakdown.csv`, `paired_seeds.csv`):** Ortalama ± std, medyan, `%` değişim, paired `t-test` ve `Wilcoxon` p-değerleri.
+- **4 Tez Grafiği (300 DPI PNG):**
+  - `fig1_task_metrics_comparison.png` (2×2: Görev Süresi, Koalisyon Bekleme, Mesafe, Karar Süresi)
+  - `fig2_deadhead_ratio_by_box_type.png` (`Box-1/2/3` kırılımında Deadhead Ratio)
+  - `fig3_paired_seed_comparison.png` (Eşleştirilmiş seed bazında Filo Mesafesi & Makespan)
+  - `fig4_exploration_and_utilization.png` (MARVEL `/map` Kaplama Eğrisi & İşçi Durum Kullanımı)
 
-### 🛑 CHECKPOINT 6 — Doğrulama
+### 🛑 CHECKPOINT 6–7 — Doğrulama [✅ ALTYAPI DOĞRULANDI - 09.12.2026]
 
 ```
-./run_experiments.sh
+./run_experiments.sh --seeds 1 2 3 4 5 --modes FCFS AUCTION
 python3 src/colony_logger/colony_logger/analyze_results.py results/
 ```
 
-Kabul kriteri: 10 CSV dosyası doğru sütun sırasıyla oluşur; özet tablo ve grafikler üretilir.
+Kabul kriteri: 10 adet 13-sütunlu CSV + `_summary.json` oluşur; `results/analysis/` altında `thesis_report_summary.md` ve 4 adet 300 DPI tez grafiği üretilir.
 
 ## 11. Riskler ve Önlemler
 
@@ -358,7 +362,7 @@ Kabul kriteri: 10 CSV dosyası doğru sütun sırasıyla oluşur; özet tablo ve
 | Faz 5A | Kraliçe FCFS, koalisyon | Tamamlandı & Onaylandı ✅ (20.10.2026) |
 | Faz 5B | Auction (Açık Artırma) | Tamamlandı & Doğrulandı ✅ (24.11.2026) |
 | Faz 5C | 36×24m labirent, 120° RGB-D Savaş Sisi, MARVEL 3D↔2D, üsse dönüş & 127.0.0.1 | Tamamlandı & Doğrulandı ✅ (08.12.2026) |
-| Faz 6–7 | Logger, analiz | Sıradaki (Kullanıcı Onayını Bekliyor) |
+| Faz 6–7 | Logger (`metrics_tracker`, `logger_node`), deney matrisi (`run_experiments.sh`) & tez analizi (`analyze_results.py`) | Altyapı Tamamlandı & Birim Testlerle Doğrulandı ✅ (09.12.2026) — Canlı 10-Koşuluk Tez Verisi Toplanmaya Hazır |
 
 ## 13. Akademik Sunum ve Rapor Notları (Kod Dışı)
 

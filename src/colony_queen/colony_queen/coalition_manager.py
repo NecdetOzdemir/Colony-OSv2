@@ -34,6 +34,7 @@ class CoalitionManager:
         self.active_coalitions: Dict[str, dict] = {}
         self.completed_tasks: List[dict] = []
         self._auction_retry_after: Dict[str, float] = {}
+        self._auction_fail_counts: Dict[str, int] = {}
 
         # Worker tracking
         self.worker_states: Dict[str, str] = {
@@ -414,12 +415,14 @@ class CoalitionManager:
             task = self._create_coalition(box_info, winners, timestamp, task_id=task_id)
             task['auction_summary'] = summary
             self._auction_retry_after.pop(box_id, None)
+            self._auction_fail_counts.pop(box_id, None)
             return [task]
 
         # Insufficient bids -> keep box in pending_boxes & priority_queue with retry cooldown
         self.pending_boxes[box_id] = box_info
         if box_id not in self.priority_queue:
             self.priority_queue.append(box_id)
+        self._auction_fail_counts[box_id] = self._auction_fail_counts.get(box_id, 0) + 1
         self._auction_retry_after[box_id] = timestamp + AUCTION_RETRY_COOLDOWN
         return [{
             'action': 'AUCTION_FAILED',
@@ -497,7 +500,8 @@ class CoalitionManager:
             if timestamp < retry_at:
                 continue
 
-            event = self._try_allocate_box(box_info, timestamp, allow_waiting_helpers=False)
+            allow_waiting = self._is_auction_mode() and self._auction_fail_counts.get(box_id, 0) >= 3
+            event = self._try_allocate_box(box_info, timestamp, allow_waiting_helpers=allow_waiting)
             if event:
                 return event
 
@@ -533,9 +537,13 @@ class CoalitionManager:
             if not box_info:
                 continue
             needed_helpers = max(0, int(box_info['required_robots']) - 1)
-            if len(free_workers) > 0 and len(free_workers) >= needed_helpers:
+            repeated_fail = self._auction_fail_counts.get(box_id, 0) >= 3
+            if not repeated_fail and len(free_workers) > 0 and len(free_workers) >= needed_helpers:
                 continue
-            if (len(free_workers) + len(waiting_workers) - 1) < needed_helpers:
+            available_pool = len(free_workers) + len(waiting_workers) - 1
+            if not repeated_fail and available_pool < needed_helpers:
+                continue
+            if repeated_fail and (len(waiting_workers) - 1) < needed_helpers and available_pool < needed_helpers:
                 continue
             retry_at = self._auction_retry_after.get(box_id, 0.0)
             if timestamp < retry_at:

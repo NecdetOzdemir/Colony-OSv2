@@ -415,3 +415,22 @@ def compute_follower_cmd(
         wz_cmd = 0.0
 
     return (round(v_cmd, 4), round(wz_cmd, 4), False, direct)
+
+
+def should_fallback_convoy_to_nav2(
+    cur_pos: Tuple[float, float],
+    anchor_pos: Optional[Tuple[float, float]],
+    elapsed_sec: float,
+    expects_motion: bool,
+    min_net_m: float = 0.45,
+    timeout_sec: float = 15.0,
+) -> Tuple[bool, bool]:
+    """Return (fallback_to_nav2, reset_anchor) to rescue oscillating convoy followers."""
+    if not expects_motion or anchor_pos is None:
+        return (False, True)
+    net_dist = math.hypot(cur_pos[0] - anchor_pos[0], cur_pos[1] - anchor_pos[1])
+    if net_dist >= min_net_m:
+        return (False, True)
+    if elapsed_sec >= timeout_sec:
+        return (True, True)
+    return (False, False)

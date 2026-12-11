@@ -58,7 +58,7 @@ def generate_launch_description():
     for idx, w in enumerate(worker_ids):
         params_file = os.path.join(colony_nav_share, 'config', f'nav2_params_{w}.yaml')
         server_start_time = float(idx * 1.5)
-        lifecycle_start_time = 4.5 + float(idx * 1.5)
+        lifecycle_start_time = 6.0 + float(idx * 2.0)
 
         param_substitutions = {
             'use_sim_time': use_sim_time,

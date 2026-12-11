@@ -65,6 +65,7 @@ Colony-OSv2/
 ├── scripts/
 │   ├── download_marvel_weights.sh     # Downloads base MIT MARVEL checkpoint (59 MB)
 │   ├── ml_exploration_benchmark.py    # 120-deg FoV multi-robot exploration simulator & benchmark
+│   ├── run_experiments.py             # Paired FCFS vs AUCTION experiment runner for thesis evaluation
 │   ├── screen_recorder.py             # Timed X11 video & snapshot recorder for verification
 │   └── train_and_compare_marvel.py    # Warehouse fine-tuning & bootstrap evaluation pipeline
 ├── src/
@@ -72,12 +73,13 @@ Colony-OSv2/
 │   ├── colony_config/                 # Arena walls, 36x24m geometry, camera & topic constants
 │   ├── colony_description/            # 23-wall SDF generator, Burger RGB-D model, box spawners & maps
 │   ├── colony_interfaces/             # Custom ROS 2 msgs (BoxDiscovery, WorkerStatus, BidRequest/Response, TaskAssignment)
-│   ├── colony_logger/                 # Experiment metrics & CSV analysis package
+│   ├── colony_logger/                 # Phase 6-7 metrics logger (CSV + summary JSON) & statistical thesis analyzer
 │   ├── colony_navigation/             # Multi-robot Nav2 configs (NavfnPlanner + RPP), RViz2 config & fog_of_war_mapper.py
 │   ├── colony_queen/                  # Queen coordinator: FCFS & AUCTION allocators, coalition manager, 20 Hz transport
 │   └── colony_worker/                 # Workers, camera_box_detector.py, marvel_explorer.py, convoy_controller.py, marvel/ & models/
 ├── tests/
 │   └── e2e/                           # 4-tier automated test suite (45 static contract tests + boundary/live physics tests)
+├── run_experiments.sh                 # Paired thesis experiment runner (default: 5 seeds x FCFS & AUCTION + plots)
 ├── run_gui.sh                         # Clean GUI runner (Gazebo + RViz2 + localhost isolation + auto-seed)
 ├── run_headless_10box_test.py         # Autonomous headless 10-box delivery & stall benchmark runner
 └── run_verification.sh                # Timed GUI run + visual snapshot/video recorder
@@ -192,24 +194,33 @@ source install/setup.bash
 python3 run_headless_10box_test.py --mode AUCTION --seed random
 ```
 
-### 3. Run Visual Recording Verification Script
+### 3. Run Paired Thesis Experiments & Generate Figures (FCFS vs AUCTION)
+Runs 5 paired seeds (`1..5`) across both `FCFS` and `AUCTION` with `colony_logger` enabled and generates Markdown tables + 300 DPI charts in `results/analysis/`:
+```bash
+./run_experiments.sh
+# Or customize seeds / re-analyze existing logs:
+./run_experiments.sh --seeds 1 2 3 --modes FCFS AUCTION
+python3 src/colony_logger/colony_logger/analyze_results.py results/
+```
+
+### 4. Run Visual Recording Verification Script
 ```bash
 ./run_verification.sh
 ```
 
-### 4. Run Automated Tests & Linter (106 Tests)
+### 5. Run Automated Tests & Linter (114 Tests)
 ```bash
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 
-# Unit tests across all packages (61 tests)
+# Unit tests across all packages (69 tests)
 python3 -m pytest src/colony_*/test -q
 
 # Static contract E2E suite (45 tests)
 python3 -m pytest -c tests/e2e/pytest.ini -m static_contract -q
 
 # Code style check
-ament_flake8 --linelength 120 --exclude src/colony_worker/colony_worker/marvel/model.py -- src tests scripts/ml_exploration_benchmark.py scripts/train_and_compare_marvel.py scripts/screen_recorder.py
+ament_flake8 --linelength 120 --exclude src/colony_worker/colony_worker/marvel/model.py -- src tests scripts/ml_exploration_benchmark.py scripts/train_and_compare_marvel.py scripts/screen_recorder.py scripts/run_experiments.py
 ```
 
 ---
@@ -223,7 +234,7 @@ ament_flake8 --linelength 120 --exclude src/colony_worker/colony_worker/marvel/m
 - **120° RGB-D Kamera & Canlı Savaş Sisi Haritalama (`/map`):** 3 robotun `120°` derinlik kameralarından gerçek zamanlı üretilen ortak `368 × 248` `/map` OccupancyGrid haritası (`fog_of_war_mapper.py`), `depthimage_to_laserscan` yerel engel sakınması ve `/map` + duvar görüş hattı doğrulamalı `CameraBoxDetector` (`DETECTION_RADIUS = 3.0 m`).
 - **MARVEL (ICRA 2025) İşbirlikçi Keşif & 3D↔2D Adaptör:** 3B Gazebo/Nav2 durumunu `MARVEL_SCALE = 2.0` ölçeğinde 2B grafik temsiline çevirip `PolicyNet` (`marvel_finetuned.pth`) çıktısını geri Nav2 hedeflerine aktaran adaptör; mesafeye orantılı hedef kilidi, duraksama dedektörü, ziyaret tabusu, `30 sn` dal kilidi ve ekip arkadaşı fayda düşürmesiyle çakışmasız keşif sağlar.
 - **Mikro Frontier Budaması & Kutu Sayısından Bağımsız Üsse Dönüş (`/exploration_complete`):** Duvar dibindeki 1–2 hücrelik mikro frontier sıyrıklarını filtreler; `ExplorationCompletionTracker` toplam kutu sayısını bilmeden keşif doygunluğunu algılayıp `/exploration_complete` yayınlar ve robotlar `RETURN_HOME` fazıyla başlangıç noktalarına park eder.
-- **Kraliçe–İşçi Koalisyon Yönetimi, Konvoy Taşımacılığı & Yerel Ağ İzolasyonu:** `FCFS` / `AUCTION` görev dağıtımı, K2 kilitlenme çözümü, `≥ 0.72 m` yaklaşma ofsetleri, 20 Hz duvar-güvenli taşıma, Lider–Takipçi Pure-Pursuit konvoyu, `127.0.0.1` FastDDS localhost izolasyonu ve `106` otomatik test (`61` birim + `45` statik kontrat).
+- **Kraliçe–İşçi Koalisyon Yönetimi, Konvoy Taşımacılığı & Yerel Ağ İzolasyonu:** `FCFS` / `AUCTION` görev dağıtımı, K2 kilitlenme çözümü, `≥ 0.72 m` yaklaşma ofsetleri, 20 Hz duvar-güvenli taşıma, Lider–Takipçi Pure-Pursuit konvoyu, `127.0.0.1` FastDDS localhost izolasyonu, `./run_experiments.sh` / `colony_logger` deney analiz altyapısı ve otomatik birim/kontrat test paketi.
 
 ---
 

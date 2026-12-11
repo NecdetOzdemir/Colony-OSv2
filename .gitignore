@@ -32,8 +32,9 @@ htmlcov/
 .claude/
 .cursor/
 
-# Simulation Media, Recordings & Experiment Outputs
+# Simulation Media, Recordings, Experiment Outputs & Local Thesis Drafts
 results/
+tez/
 verification_output/
 *.mp4
 *.avi

@@ -48,3 +48,19 @@ def test_smooth_box_carrier_rate_limits_and_z_lift():
 
     carrier.remove_box('box_heavy_1')
     assert 'box_heavy_1' not in carrier._states
+
+
+def test_smooth_box_carrier_escapes_wall_pinning():
+    """Virtual box escapes L-wall projection pinning once coalition centroid pulls away."""
+    carrier = SmoothBoxCarrier()
+    carrier.init_box('box_medium_3', 13.55, 5.55, box_size=0.4, t_now=0.0)
+
+    t = 0.0
+    nx, ny = 13.55, 5.55
+    for _ in range(15):
+        t += 0.05
+        nx, ny, _ = carrier.step('box_medium_3', -15.0, 0.0, box_size=0.4, t_now=t)
+        assert not c.is_point_inside_shelf(nx, ny, margin=0.20)
+
+    assert math.isclose(nx, -15.0, abs_tol=1e-3)
+    assert math.isclose(ny, 0.0, abs_tol=1e-3)

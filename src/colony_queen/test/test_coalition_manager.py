@@ -314,3 +314,39 @@ def test_duplicate_box3_waiting_with_one_exploring_resolves_immediately():
     assert ev2['action'] == 'BID_REQUEST'
     assert ev2['box_id'] == 'vis_worker_1_001'
     assert set(ev2['eligible_workers']) == {'worker_2', 'worker_3'}
+
+
+def test_k2_deadlock_recruits_waiting_helpers_after_repeated_auction_failures():
+    """Repeated failed auctions on Box-2 with 1 unresponsive free worker recruit a WAITING helper."""
+    cm = CoalitionManager(algorithm_mode=c.AlgorithmMode.AUCTION)
+    cm.worker_states = {
+        'worker_1': c.WorkerState.EXPLORING,  # Free, but unresponsive / Nav2 unready
+        'worker_2': c.WorkerState.WAITING,
+        'worker_3': c.WorkerState.WAITING,
+    }
+    ev_h = cm.on_box_discovered('box_heavy_1', 3, -8.0, -5.0, 'worker_2', timestamp=10.0)
+    assert ev_h['action'] == 'BID_REQUEST'
+    cm.check_auctions(timestamp=11.5)  # Close box_heavy_1 attempt 1 cleanly
+
+    # Discover box_medium_4 -> attempt 1 opens immediately (allow_waiting_helpers=False)
+    ev1 = cm.on_box_discovered('box_medium_4', 2, -2.0, 0.0, 'worker_3', timestamp=12.0)
+    assert ev1['box_id'] == 'box_medium_4'
+    assert ev1['eligible_workers'] == ['worker_1']
+    cm.check_auctions(timestamp=13.5)  # Failure #1
+
+    # Simulate 2 more failed auctions for box_medium_4 without worker_1 responding
+    recruited_ev = None
+    t_sim = 14.0
+    for _ in range(12):
+        evs = cm.check_auctions(timestamp=t_sim)
+        for ev in evs:
+            if ev.get('action') == 'BID_REQUEST' and ev.get('box_id') == 'box_medium_4':
+                if 'worker_2' in ev.get('eligible_workers', []):
+                    recruited_ev = ev
+                    break
+        if recruited_ev is not None:
+            break
+        t_sim += 1.5
+
+    assert recruited_ev is not None
+    assert 'worker_2' in recruited_ev['eligible_workers']

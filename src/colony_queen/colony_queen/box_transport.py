@@ -93,11 +93,13 @@ class SmoothBoxCarrier:
     def __init__(self):
         # box_id -> (x, y, z, last_t)
         self._states: Dict[str, Tuple[float, float, float, float]] = {}
+        self._pinned_ticks: Dict[str, int] = {}
 
     def init_box(self, box_id: str, x: float, y: float, box_size: float, t_now: float):
         """Register initial floor pose of a discovered/picked-up box."""
         cx, cy = project_outside_shelves_and_bounds(x, y, box_size)
         self._states[box_id] = (cx, cy, float(box_size) / 2.0, float(t_now))
+        self._pinned_ticks[box_id] = 0
 
     def step(
         self,
@@ -117,6 +119,7 @@ class SmoothBoxCarrier:
 
         if box_id not in self._states:
             self._states[box_id] = (goal_x, goal_y, lift_z, float(t_now))
+            self._pinned_ticks[box_id] = 0
             return goal_x, goal_y, lift_z
 
         cur_x, cur_y, cur_z, last_t = self._states[box_id]
@@ -136,6 +139,17 @@ class SmoothBoxCarrier:
 
         next_x, next_y = project_outside_shelves_and_bounds(next_x, next_y, box_size)
 
+        # Escape interior L-wall pins when workers have detoured around a wall and pulled >1.5m away
+        moved = math.hypot(next_x - cur_x, next_y - cur_y)
+        if dist > 1.5 and moved < 0.01:
+            pinned = self._pinned_ticks.get(box_id, 0) + 1
+            if pinned >= 10:
+                next_x, next_y = goal_x, goal_y
+                pinned = 0
+            self._pinned_ticks[box_id] = pinned
+        else:
+            self._pinned_ticks[box_id] = 0
+
         dz = lift_z - cur_z
         z_limit = max_z_speed * dt
         if abs(dz) > z_limit:
@@ -149,3 +163,4 @@ class SmoothBoxCarrier:
     def remove_box(self, box_id: str):
         """Remove tracked box pose state after delivery completion."""
         self._states.pop(box_id, None)
+        self._pinned_ticks.pop(box_id, None)

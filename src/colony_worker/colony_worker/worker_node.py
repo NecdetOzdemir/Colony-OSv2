@@ -14,6 +14,7 @@ from colony_worker.convoy_controller import (
     compute_follower_cmd,
     compute_leader_speed_limit,
     compute_non_peer_lidar_clearance,
+    should_fallback_convoy_to_nav2,
 )
 from colony_worker.marvel_explorer import MarvelExplorer
 from geometry_msgs.msg import PoseStamped, Twist
@@ -149,6 +150,8 @@ class WorkerNode(Node):
         self._convoy_predecessor_id: str = ''
         self._convoy_trail = LeaderTrail()
         self._convoy_follower_stuck_escapes: int = 0
+        self._convoy_progress_anchor_pos: Optional[Tuple[float, float]] = None
+        self._convoy_progress_anchor_time: float = 0.0
         self._leader_speed_limit_last: float = -1.0
         self._convoy_tick_count: int = 0
 
@@ -346,6 +349,8 @@ class WorkerNode(Node):
         self._convoy_leader_id = ''
         self._convoy_predecessor_id = ''
         self._convoy_follower_stuck_escapes = 0
+        self._convoy_progress_anchor_pos = None
+        self._convoy_progress_anchor_time = 0.0
         if self._leader_speed_limit_last > 0.0:
             self._set_leader_speed_limit(0.0)
 
@@ -676,16 +681,49 @@ class WorkerNode(Node):
         # 3. Active Stuck & Escape Watchdog
         follower_expects_motion = False
         if self.state == c.WorkerState.BUSY and self._convoy_follower_active:
-            if self._convoy_direct_final:
-                follower_expects_motion = True
-            else:
-                poses = self._get_consistent_coalition_poses()
-                pred_pose = poses.get(self._convoy_predecessor_id)
-                if pred_pose is not None:
-                    my_pose = poses.get(self.worker_id, (self.current_x, self.current_y))
-                    follower_expects_motion = (
-                        math.hypot(pred_pose[0] - my_pose[0], pred_pose[1] - my_pose[1]) > 0.78
+            poses = self._get_consistent_coalition_poses()
+            leader_pose = poses.get(self._convoy_leader_id)
+            leader_in_delivery = (
+                leader_pose is not None
+                and math.hypot(leader_pose[0] - gx, leader_pose[1] - gy) <= c.DELIVERY_COMPLETE_RADIUS
+            )
+            pred_pose = poses.get(self._convoy_predecessor_id)
+            my_pose = poses.get(self.worker_id, (self.current_x, self.current_y))
+            pred_dist = (
+                math.hypot(pred_pose[0] - my_pose[0], pred_pose[1] - my_pose[1])
+                if pred_pose is not None
+                else 0.0
+            )
+            follower_expects_motion = self._convoy_direct_final or leader_in_delivery or (pred_dist > 0.78)
+
+            if not self.is_recovering:
+                elapsed = (
+                    (t_now - self._convoy_progress_anchor_time)
+                    if self._convoy_progress_anchor_pos is not None
+                    else 0.0
+                )
+                fallback_nav2, reset_anchor = should_fallback_convoy_to_nav2(
+                    cur_pos=(self.current_x, self.current_y),
+                    anchor_pos=self._convoy_progress_anchor_pos,
+                    elapsed_sec=elapsed,
+                    expects_motion=follower_expects_motion,
+                )
+                if fallback_nav2:
+                    tx, ty = self._final_deliver_target
+                    self.get_logger().warn(
+                        f'[{self.worker_id}] Convoy follower stalled (<0.45m net progress in 15s) '
+                        f'for {self.active_box_id}. Falling back to Nav2 DELIVER -> ({tx:.2f}, {ty:.2f}).'
                     )
+                    self._convoy_follower_active = False
+                    self._convoy_direct_final = False
+                    self._convoy_progress_anchor_pos = None
+                    self._convoy_progress_anchor_time = 0.0
+                    self._stop_motion()
+                    self._navigate_to_target(tx, ty, c.TaskPhase.DELIVER)
+                    follower_expects_motion = False
+                elif reset_anchor:
+                    self._convoy_progress_anchor_pos = (self.current_x, self.current_y)
+                    self._convoy_progress_anchor_time = t_now
         is_navigating = (
             (self.state == c.WorkerState.BUSY and (self.task_goal_handle is not None or follower_expects_motion))
             or (self.is_returning_home and self.task_goal_handle is not None)

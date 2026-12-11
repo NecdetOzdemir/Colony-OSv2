@@ -21,6 +21,7 @@ setup(
     entry_points={
         'console_scripts': [
             'logger_node = colony_logger.logger_node:main',
+            'analyze_results = colony_logger.analyze_results:main',
         ],
     },
 )

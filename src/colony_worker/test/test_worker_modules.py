@@ -18,6 +18,7 @@ from colony_worker.convoy_controller import (  # noqa: E402
     compute_follower_cmd,
     compute_leader_speed_limit,
     compute_non_peer_lidar_clearance,
+    should_fallback_convoy_to_nav2,
 )
 from colony_worker.worker_node import (  # noqa: E402
     WorkerNode,
@@ -233,3 +234,21 @@ def test_worker_return_home_and_park_transitions():
     w.resume_exploration()
     assert len(nav_calls) == 2
     assert patrol_calls.count('start') == 0
+
+
+def test_convoy_follower_net_progress_nav2_fallback():
+    """Follower making <0.45m net progress over 15s (e.g., oscillating) triggers Nav2 fallback."""
+    # Uninitialized anchor requests reset without fallback
+    assert should_fallback_convoy_to_nav2((2.0, 3.0), None, 0.0, True) == (False, True)
+
+    # Normal net progress >= 0.45m resets anchor without fallback
+    assert should_fallback_convoy_to_nav2((2.6, 3.0), (2.0, 3.0), 4.0, True) == (False, True)
+
+    # Local +/-0.12m oscillation before timeout keeps monitoring
+    assert should_fallback_convoy_to_nav2((2.12, 3.0), (2.0, 3.0), 10.0, True) == (False, False)
+
+    # Local +/-0.12m oscillation reaching >= 15s triggers Nav2 fallback
+    assert should_fallback_convoy_to_nav2((1.88, 3.0), (2.0, 3.0), 16.0, True) == (True, True)
+
+    # Paused convoy (expects_motion=False) resets anchor without false-positive fallback
+    assert should_fallback_convoy_to_nav2((2.05, 3.0), (2.0, 3.0), 25.0, False) == (False, True)
