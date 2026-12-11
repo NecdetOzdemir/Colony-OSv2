@@ -479,13 +479,13 @@ def _plot_fig2_deadhead_ratio(breakdown_df: pd.DataFrame, out_path: str) -> None
 def _plot_fig3_paired_seeds(runs_df: pd.DataFrame, out_path: str) -> None:
     seeds = sorted(runs_df['random_seed'].unique().tolist())
     modes = sorted(runs_df['algorithm_mode'].unique().tolist())
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4.8))
+    fig, axes = plt.subplots(1, 2, figsize=(13.2, 4.9))
     panels = [
         ('fleet_total_distance_m', 'Paired Fleet Distance (m)', 'Distance (m)'),
         ('mission_makespan_sec', 'Paired Mission Makespan (s)', 'Time (s)'),
     ]
     x = np.arange(len(seeds))
-    width = 0.72 / max(1, len(modes))
+    width = 0.78 / max(1, len(modes))
 
     for ax, (col, title, ylabel) in zip(axes, panels):
         panel_max = 0.0
@@ -503,7 +503,7 @@ def _plot_fig3_paired_seeds(runs_df: pd.DataFrame, out_path: str) -> None:
             bars = ax.bar(
                 x + offset,
                 vals,
-                width=width * 0.9,
+                width=width * 0.86,
                 label=mode,
                 color=_get_mode_color(mode, idx),
                 edgecolor='#222222',
@@ -516,7 +516,7 @@ def _plot_fig3_paired_seeds(runs_df: pd.DataFrame, out_path: str) -> None:
                         f'{v:.1f}',
                         ha='center',
                         va='bottom',
-                        fontsize=8,
+                        fontsize=7.2,
                     )
 
         ax.set_xticks(x)
